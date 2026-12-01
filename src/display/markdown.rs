@@ -2,7 +2,11 @@
 //!
 //! 支持：段落 / 标题 / 有序与无序列表（可嵌套、含任务列表勾选框）/ 引用 / 分隔线 /
 //! 表格（含 `:---:` 列对齐）/ 围栏代码块（交给 [`CodeBlock`]，可附带动作按钮），以及
-//! 粗体 / 斜体 / 删除线 / 行内代码 / 链接（点击回调）/ 裸 URL 自动链接（GFM）。
+//! 粗体 / 斜体 / 删除线 / 行内代码 / 链接（点击回调）/ 图片（可选点击回调）/ 裸 URL 自动链接（GFM）。
+//!
+//! 图片通过 [`ImageView`] 渲染，兼容环境中的远程图片缓存；`![alt](url "标题")` 的标题
+//! 作为图片下方说明展示，正文段落中不再重复该文本。行内图片在段落中独占一行展示，
+//! 混排文本按段换行；设置 [`Markdown::on_image`] 后可点击图片（交由 `ImagePreview` 等浮层打开）。
 //!
 //! 解析器为零依赖的手写实现，只覆盖对话场景常见语法；未支持的语法按纯文本降级。
 
@@ -15,7 +19,7 @@ use gpui::{
     StyledText, TextAlign, TextRun, UnderlineStyle, Window, accesskit, div, px,
 };
 
-use crate::{CodeAction, CodeBlock, a11y, theme};
+use crate::{CodeAction, CodeBlock, ImageView, a11y, theme};
 
 /// Markdown 文本。
 ///
@@ -29,6 +33,7 @@ pub struct Markdown {
     id: Option<ElementId>,
     source: SharedString,
     on_link: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    on_image: Option<Rc<dyn Fn(&str, &str, &mut Window, &mut App)>>,
     code_actions: Vec<CodeAction>,
     code_copy_labels: Option<(SharedString, SharedString)>,
     compact: bool,
@@ -41,6 +46,7 @@ impl Markdown {
             id: None,
             source: source.into(),
             on_link: None,
+            on_image: None,
             code_actions: Vec::new(),
             code_copy_labels: None,
             compact: false,
@@ -71,6 +77,16 @@ impl Markdown {
     /// 链接被点击时回调（参数依次为 URL、窗口、应用）
     pub fn on_link(mut self, listener: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_link = Some(Rc::new(listener));
+        self
+    }
+
+    /// 图片被点击时回调（参数依次为图片地址、替代文本、窗口、应用）。
+    /// 未设置时图片只展示、不可点击。
+    pub fn on_image(
+        mut self,
+        listener: impl Fn(&str, &str, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_image = Some(Rc::new(listener));
         self
     }
 
@@ -119,7 +135,7 @@ impl RenderOnce for Markdown {
             .id
             .as_ref()
             .map(|id| format!("markdown-document-{id}"))
-            .unwrap_or_else(|| format!("markdown-document-{:p}", self.source.as_ptr()))
+            .unwrap_or_else(|| format!("markdown-document-{:016x}", content_hash(&self.source)))
             .into();
         let mut ctx = Ctx {
             root_id: root_id.clone(),
@@ -127,6 +143,7 @@ impl RenderOnce for Markdown {
             font: &font,
             colors,
             on_link: self.on_link.as_ref(),
+            on_image: self.on_image.as_ref(),
             actions: &self.code_actions,
             copy_labels: self.code_copy_labels.as_ref(),
             code_text_size,
@@ -165,6 +182,13 @@ struct Inline {
     strike: bool,
     code: bool,
     link: Option<String>,
+    image: Option<ImageRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ImageRef {
+    src: String,
+    title: Option<String>,
 }
 
 #[derive(Debug)]
@@ -211,6 +235,17 @@ enum TableAlign {
 // ---------------------------------------------------------------------------
 // 块级解析
 // ---------------------------------------------------------------------------
+
+/// 未显式 `id` 时的稳定标识来源：内容哈希，而不是字符串指针。
+/// 宿主常在 `render` 中每帧重建 `Markdown`，指针会变，元素 id 抖动会
+/// 丢掉跨帧交互状态（点击 pending、悬停）并扰乱 a11y 树。
+/// 同页内容完全相同且都需要独立交互态时，请显式 [`Markdown::id`]。
+fn content_hash(source: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    source.hash(&mut hasher);
+    hasher.finish()
+}
 
 fn parse(source: &str) -> Vec<Block> {
     let lines: Vec<String> = source
@@ -653,6 +688,7 @@ fn push_text(out: &mut Vec<Inline>, text: &str, attrs: &InlineAttrs, code: bool)
         return;
     }
     if let Some(last) = out.last_mut()
+        && last.image.is_none()
         && last.code == code
         && last.bold == attrs.bold
         && last.italic == attrs.italic
@@ -669,6 +705,7 @@ fn push_text(out: &mut Vec<Inline>, text: &str, attrs: &InlineAttrs, code: bool)
         strike: attrs.strike,
         code,
         link: attrs.link.clone(),
+        image: None,
     });
 }
 
@@ -699,17 +736,37 @@ fn parse_inline_into(out: &mut Vec<Inline>, text: &str, attrs: InlineAttrs) {
             }
         }
 
-        if rest.starts_with("![") || rest.starts_with('[') {
-            let label_start = if rest.starts_with("![") { i + 2 } else { i + 1 };
-            if let Some((label, url, consumed)) = parse_link(&text[label_start..]) {
-                push_text(out, &buf, &attrs, false);
-                buf.clear();
-                let mut inner_attrs = attrs.clone();
-                inner_attrs.link = Some(url);
-                parse_inline_into(out, label, inner_attrs);
-                i = label_start + consumed;
-                continue;
-            }
+        if rest.starts_with("![")
+            && let Some((alt, src, title, consumed)) = parse_link_fields(&text[i + 2..])
+        {
+            push_text(out, &buf, &attrs, false);
+            buf.clear();
+            out.push(Inline {
+                text: alt.to_string(),
+                bold: false,
+                italic: false,
+                strike: false,
+                code: false,
+                link: None,
+                image: Some(ImageRef {
+                    src,
+                    title,
+                }),
+            });
+            i += 2 + consumed;
+            continue;
+        }
+
+        if rest.starts_with('[')
+            && let Some((label, url, consumed)) = parse_link(&text[i + 1..])
+        {
+            push_text(out, &buf, &attrs, false);
+            buf.clear();
+            let mut inner_attrs = attrs.clone();
+            inner_attrs.link = Some(url);
+            parse_inline_into(out, label, inner_attrs);
+            i = i + 1 + consumed;
+            continue;
         }
 
         if rest.starts_with('<')
@@ -879,24 +936,69 @@ fn find_closing(text: &str, delim: &str) -> Option<usize> {
     None
 }
 
-/// 解析 `label](url)`，返回 (label, url, 已消费字节数)
-fn parse_link(text: &str) -> Option<(&str, String, usize)> {
+/// 解析 `label](dest "title")`，返回 (label, dest, title, 已消费字节数)
+fn parse_link_fields(text: &str) -> Option<(&str, String, Option<String>, usize)> {
     let close = find_unescaped(text, ']')?;
     let after = &text[close + 1..];
     if !after.starts_with('(') {
         return None;
     }
     let end = find_unescaped(&after[1..], ')')?;
-    let dest = after[1..1 + end].trim();
-    let url = dest
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_matches(|c| c == '"' || c == '\'');
+    let (url, title) = parse_link_destination(&after[1..1 + end])?;
+    Some((
+        &text[..close],
+        url,
+        title,
+        close + 2 + end + 1,
+    ))
+}
+
+/// 解析 `label](url)`，返回 (label, url, 已消费字节数)
+fn parse_link(text: &str) -> Option<(&str, String, usize)> {
+    let (label, url, _, consumed) = parse_link_fields(text)?;
+    Some((label, url, consumed))
+}
+
+fn parse_link_destination(inner: &str) -> Option<(String, Option<String>)> {
+    let inner = inner.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    if inner.starts_with('<') {
+        let end = inner.find('>')?;
+        let url = inner[1..end].trim();
+        if url.is_empty() {
+            return None;
+        }
+        return Some((url.to_string(), parse_title(&inner[end + 1..])));
+    }
+    let split = inner
+        .char_indices()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map(|(ix, _)| ix)
+        .unwrap_or(inner.len());
+    let url = inner[..split]
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_string();
     if url.is_empty() {
         return None;
     }
-    Some((&text[..close], url.to_string(), close + 2 + end + 1))
+    Some((url, parse_title(&inner[split..])))
+}
+
+fn parse_title(rest: &str) -> Option<String> {
+    let rest = rest.trim();
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let body = rest[quote.len_utf8()..].strip_suffix(quote)?.trim();
+    (!body.is_empty()).then(|| body.to_string())
+}
+
+/// 网络 / data URI 交给 GPUI 的 URI 加载；其余按本地文件路径处理。
+fn is_remote_image(src: &str) -> bool {
+    src.contains("://") || src.starts_with("data:")
 }
 
 fn find_unescaped(text: &str, target: char) -> Option<usize> {
@@ -996,7 +1098,7 @@ fn build_runs(
     let mut runs = Vec::new();
     let mut links = Vec::new();
     for inline in inlines {
-        if inline.text.is_empty() {
+        if inline.image.is_some() || inline.text.is_empty() {
             continue;
         }
         let start = text.len();
@@ -1049,6 +1151,7 @@ struct Ctx<'a> {
     font: &'a Font,
     colors: RunColors,
     on_link: Option<&'a Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    on_image: Option<&'a Rc<dyn Fn(&str, &str, &mut Window, &mut App)>>,
     actions: &'a [CodeAction],
     copy_labels: Option<&'a (SharedString, SharedString)>,
     code_text_size: Option<f32>,
@@ -1107,6 +1210,92 @@ impl Ctx<'_> {
         .into_any_element()
     }
 
+    /// 段落内容：无图片时保持单段文本；含图片时按文本段与图片分行排列。
+    fn content(&mut self, inlines: &[Inline], color: Hsla, force_bold: bool) -> AnyElement {
+        if inlines.iter().all(|inline| inline.image.is_none()) {
+            return self.text(inlines, color, force_bold);
+        }
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(self.m.list_gap));
+        let mut segment: Vec<Inline> = Vec::new();
+        for inline in inlines {
+            if inline.image.is_some() {
+                if !segment.is_empty() {
+                    column = column.child(self.text(&segment, color, force_bold));
+                    segment.clear();
+                }
+                column = column.child(self.image(inline));
+            } else {
+                segment.push(inline.clone());
+            }
+        }
+        if !segment.is_empty() {
+            column = column.child(self.text(&segment, color, force_bold));
+        }
+        column.into_any_element()
+    }
+
+    fn image(&mut self, inline: &Inline) -> AnyElement {
+        let Some(image) = &inline.image else {
+            return div().into_any_element();
+        };
+        let alt = inline.text.trim();
+        let label = if alt.is_empty() { "图片" } else { alt };
+        let id = self.next_id("image");
+        let mut view = if is_remote_image(&image.src) {
+            ImageView::new(image.src.clone())
+        } else {
+            ImageView::from_file(&image.src)
+        }
+        .fit_contain()
+        .id(id.clone())
+        .rounded(px(8.))
+        .w_full()
+        .max_h(px(360.))
+        .bg(theme::fill_secondary());
+        let clickable = self.on_image.is_some();
+        view = view.alt(if clickable { "" } else { label });
+
+        let mut column = div()
+            .id(ElementId::Name(id.clone().into()))
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(px(4.))
+            .child(view);
+        if let Some(title) = &image.title {
+            column = column.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .child(title.clone()),
+            );
+        }
+
+        let Some(on_image) = self.on_image.cloned() else {
+            return column.into_any_element();
+        };
+        let src = image.src.clone();
+        let alt_text = label.to_string();
+        let click_alt = alt_text.clone();
+        let wrapper = div()
+            .id(ElementId::Name(format!("{id}-open").into()))
+            .w_full()
+            .cursor(gpui::CursorStyle::PointingHand)
+            .hover(|style| style.opacity(0.9))
+            .child(column);
+        let wrapper = a11y::click_void(wrapper, move |window, cx| {
+            on_image(&src, &click_alt, window, cx)
+        });
+        a11y::Semantics::new(Role::Button, format!("查看图片：{alt_text}"))
+            .id(format!("{id}-open"))
+            .apply(wrapper)
+            .into_any_element()
+    }
+
     fn blocks(&mut self, blocks: &[Block], color: Hsla) -> Vec<AnyElement> {
         blocks
             .iter()
@@ -1124,7 +1313,7 @@ impl Ctx<'_> {
                         div()
                             .id(ElementId::Name(id.into()))
                             .w_full()
-                            .child(self.text(inlines, color, false)),
+                            .child(self.content(inlines, color, false)),
                     )
                     .into_any_element()
             }
@@ -1141,7 +1330,7 @@ impl Ctx<'_> {
                             .text_size(px(self.m.heading_sizes[ix]))
                             .line_height(px(self.m.heading_line_heights[ix]))
                             .text_color(theme::text_heading())
-                            .child(self.text(inlines, theme::text_heading(), true)),
+                            .child(self.content(inlines, theme::text_heading(), true)),
                     )
                     .into_any_element()
             }
@@ -1301,7 +1490,7 @@ impl Ctx<'_> {
 
         let mut header_row = div().flex().flex_row().bg(theme::fill_secondary());
         for (ix, cell) in headers.iter().enumerate() {
-            let content = self.text(cell, color, true);
+            let content = self.content(cell, color, true);
             header_row = header_row.child(
                 div()
                     .flex_1()
@@ -1320,7 +1509,7 @@ impl Ctx<'_> {
                 .border_t(px(self.m.table_border))
                 .border_color(theme::border());
             for (ix, cell) in row.iter().enumerate() {
-                let content = self.text(cell, color, false);
+                let content = self.content(cell, color, false);
                 row_element = row_element.child(
                     div()
                         .flex_1()
@@ -1704,6 +1893,54 @@ mod tests {
                 .iter()
                 .any(|i| i.text == "链接" && i.link.as_deref() == Some("https://example.com"))
         );
+    }
+
+    #[test]
+    fn markdown_parses_images_with_title() {
+        let inlines = parse_inline("![示例](assets/a.png \"说明文字\")");
+        assert_eq!(inlines.len(), 1);
+        let image = inlines[0].image.as_ref().expect("image node");
+        assert_eq!(image.src, "assets/a.png");
+        assert_eq!(image.title.as_deref(), Some("说明文字"));
+        assert_eq!(inlines[0].text, "示例");
+        assert!(inlines[0].link.is_none());
+    }
+
+    #[test]
+    fn markdown_mixed_text_and_images_keep_order() {
+        let inlines = parse_inline("前 ![图一](a.png) 中 ![图二](https://x.y/b.png) 后");
+        let texts: Vec<&str> = inlines.iter().map(|inline| inline.text.as_str()).collect();
+        assert_eq!(texts, vec!["前 ", "图一", " 中 ", "图二", " 后"]);
+        let images: Vec<&ImageRef> = inlines.iter().filter_map(|inline| inline.image.as_ref()).collect();
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[1].src, "https://x.y/b.png");
+    }
+
+    #[test]
+    fn markdown_image_alt_excluded_from_text_runs() {
+        let inlines = parse_inline("a ![替代文本](a.png) b");
+        let (text, runs, links) =
+            build_runs(&inlines, &gpui::font("X"), false, &metric(), colors());
+        assert_eq!(text.as_ref(), "a  b");
+        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.as_ref().len());
+        assert!(links.is_empty());
+    }
+
+    #[test]
+    fn markdown_malformed_image_stays_text() {
+        let inlines = parse_inline("![缺地址] 与 [链接](https://x.y)");
+        assert!(inlines.iter().all(|inline| inline.image.is_none()));
+        assert_eq!(inlines[0].text, "![缺地址] 与 ");
+        assert_eq!(inlines[1].link.as_deref(), Some("https://x.y"));
+    }
+
+    #[test]
+    fn markdown_image_remote_detection() {
+        assert!(is_remote_image("https://x.y/a.png"));
+        assert!(is_remote_image("http://x.y/a.png"));
+        assert!(is_remote_image("data:image/png;base64,AA=="));
+        assert!(!is_remote_image("assets/a.png"));
+        assert!(!is_remote_image(r"C:\pics\a.png"));
     }
 
     #[test]

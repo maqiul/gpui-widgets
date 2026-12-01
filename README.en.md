@@ -2,7 +2,7 @@
 
 # gpui-widgets
 
-A general-purpose widget library written in Rust and built on [GPUI](https://gpui.rs), Zed's GPU-accelerated UI framework. It includes **107 documented controls / 110 entries, plus 8 public advanced/host modules**, covering navigation, display, data-entry, and feedback components aligned with the Ant Design component overview, as well as later additions for property alignment, data visualization, AI conversations, and performance monitoring. Other projects can depend on it directly.
+A general-purpose widget library written in Rust and built on [GPUI](https://gpui.rs), Zed's GPU-accelerated UI framework. It includes **109 documented controls / 112 entries, plus 8 public advanced/host modules**, covering navigation, display, data-entry, and feedback components aligned with the Ant Design component overview, as well as later additions for property alignment, data visualization, AI conversations, and performance monitoring. Other projects can depend on it directly.
 
 It depends on the publicly released `gpui-pre = "=0.3.14"` on crates.io (a third-party repackaging of the Zed GPUI snapshot; the crate's library name is still `gpui`), so **no local Zed source code is required**.
 
@@ -19,8 +19,8 @@ Following the purpose-based grouping in the Ant Design component overview, each 
 | General | `Button` `Link` `Title/Paragraph/Text` `Kbd` `Toolbar` |
 | Layout | `Row/Col` `Header/Sider/Content/Footer` `Space` `Splitter` `Scrollbar` |
 | Navigation | `Anchor` `Breadcrumb` `DropdownMenu` `MenuBar` `NavMenu` `Pagination` `Steps` `Tabs` `ContextMenu` `FloatButton` `CommandPalette` |
-| Data Entry | `TextInput` `TextArea` `PasswordInput` `OtpInput` `SearchInput` `NumberInput` `Stepper` `TagInput` `Autocomplete` `Mentions` `Select` `MultiSelect` `Cascader` `TreeSelect` `Checkbox` `Radio` `Switch` `Slider` `Rating` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `Upload` `UploadList` `FilePicker` `Form` `FormItem` |
-| Data Display | `Table` `TreeTable` `Tree` `List` `Card` `Descriptions` `Statistic` `Countdown` `Calendar` `Timeline` `Tag` `Badge` `CountBadge` `Avatar` `ImageView` `VideoPlayer` `Carousel` `BarChart` `LineChart` `Sparkline` `PieChart` `GaugeChart` `ScatterChart` `Heatmap` `RadarChart` `FunnelChart` `QRCode` `CodeBlock` `DiffView` `MarkdownEditor` `Empty` `Segmented` `Accordion` `Tooltip` `Popover` `Tour` |
+| Data Entry | `TextInput` `TextArea` `PasswordInput` `OtpInput` `SearchInput` `NumberInput` `Stepper` `TagInput` `Autocomplete` `Mentions` `Select` `MultiSelect` `Cascader` `TreeSelect` `Checkbox` `Radio` `Switch` `Slider` `Rating` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `Upload` `UploadField` `UploadList` `FilePicker` `Form` `FormItem` |
+| Data Display | `Table` `DataTable` `TreeTable` `Tree` `List` `Card` `Descriptions` `Statistic` `Countdown` `Calendar` `Timeline` `Tag` `Badge` `CountBadge` `Avatar` `ImageView` `VideoPlayer` `Carousel` `BarChart` `LineChart` `Sparkline` `PieChart` `GaugeChart` `ScatterChart` `Heatmap` `RadarChart` `FunnelChart` `QRCode` `CodeBlock` `DiffView` `MarkdownEditor` `Empty` `Segmented` `Accordion` `Tooltip` `Popover` `Tour` |
 | Feedback | `Alert` `Modal` `Drawer` `ToastStack` `ToastHost` `NotificationStack` `NotificationHost` `NotificationCenter` `Popconfirm` `ProgressBar` `RingProgress` `Result` `Skeleton` `Spinner` `Watermark` |
 | AI Conversation | `Welcome` `Prompts` `Bubble` `Sender` `Conversations` `ThoughtChain` |
 | Utilities and Theming | `misc` `theme` `FpsMeter` |
@@ -74,6 +74,7 @@ Following the purpose-based grouping in the Ant Design component overview, each 
 | `Stepper` | Number stepper: − / + buttons, `min()` / `max()` / `step()` / `disabled()`; boundary states are automatically disabled |
 | `TagInput` | Tag input: Enter adds a tag (automatically deduplicated) / Backspace on an empty draft removes the last tag / ✕ removes one tag, `initial_tags()`; is itself an `Entity` |
 | `Autocomplete` | Autocomplete: filters candidates as the user types (case-insensitive), ↑↓ to select / Enter to confirm; is itself an `Entity` |
+| `AsyncCombobox` | Remote search: 250ms debounce, cancels stale tasks, latest-wins, loading / empty / error / retry, ↑↓ / Home / End / Enter / Esc; is itself an `Entity` |
 | `Mentions` | @ mention input: typing @ opens a candidate overlay; selecting a candidate replaces it with `"@name "`; is itself an `Entity`, with `on_select(&SharedString)` |
 | `Select` | Dropdown selector: the menu defaults to the trigger's width and opens below it (automatically flips above when there is insufficient space below); clicks outside close it; expanded state is controlled (`open()` + `on_open_change()`); `value(Option<usize>)` supports a nullable selection, `allow_clear()` ✕ clearing, `searchable()` filtering within the menu |
 | `MultiSelect` | Multi-select dropdown: the trigger displays selected chips (✕ removes one), the menu shows check marks and stays open after selection, `on_change(&Vec<usize>)`; expanded state is likewise controlled |
@@ -82,7 +83,7 @@ Following the purpose-based grouping in the Ant Design component overview, each 
 | `Checkbox` | Checkbox with an optional label; controlled component; `indeterminate()` mixed state |
 | `Radio` | Radio button; combine with parent-view state to form a radio group |
 | `Switch` | Switch with an optional label, `small()` small size, `loading()` loading state, `text(on, off)` text inside the track |
-| `Slider` | Slider: click-to-position + dragging, `range()` / `step()`, `vertical()` vertical orientation, `marks()` tick dots + labels; requires a unique id |
+| `Slider` | Slider: click-to-position + dragging, `range()` / `step()`, `vertical()` vertical orientation, `marks()` tick dots + labels, `on_commit()` on release / keyboard / accessibility actions; requires a unique id |
 | `Rating` | Star rating: `max()` / `readonly()`; clicking the current star count clears the rating |
 | `DatePicker` | Date selector: calendar overlay (month navigation / Today shortcut / selected highlight); value and displayed month are controlled; `disabled()` disables it, `allow_clear()` + `on_clear()` clears it |
 | `DateRangePicker` | Date-range selector: click the start and then the end (selecting an end before the start restarts selection); value `Option<(Date, Date)>` and expanded / month state are controlled; `allow_clear()` + `on_clear()`; dates within the range are highlighted |
@@ -90,6 +91,7 @@ Following the purpose-based grouping in the Ant Design component overview, each 
 | `ColorPicker` | Color selector: 24 preset swatches; the trigger shows a color block + HEX; selecting a color immediately triggers a callback and closes the selector |
 | `Transfer` | Transfer: check items in two side-by-side panels + →← movement; `target_keys()` / `selected()` are controlled; `titles()` customizes titles |
 | `Upload` | Upload trigger area: dashed box + icon + `text()` / `hint()` copy, `disabled()`, 2-argument `on_click` callback (the caller opens the file dialog; drag-and-drop is not built in) |
+| `UploadField` | Unified file entry: native dialog on click or OS drag-and-drop, `multiple()` / `directories()` / extension filtering, 3-argument `on_accept` / `on_reject` callbacks |
 | `UploadList` | Uploaded-file list: `UploadFile` name / status (Done / Uploading / Error) / progress bar, `on_remove(&usize)` |
 | `FilePicker` | File-selection button: native system dialog, `multiple()` / `directories()` / `prompt()`; asynchronous `on_pick` returns paths |
 | `Form` | Form layout container: FormItem entries are arranged vertically by default, `inline()` wraps them horizontally, `gap()` sets item spacing; paired `Rule` (`required` / `min_len` / `max_len` / `custom`) + controlled validation helper `validate()` |
@@ -100,6 +102,7 @@ Following the purpose-based grouping in the Ant Design component overview, each 
 | Widget | Description |
 |---|---|
 | `Table` | Data table: `column_widths()` column widths (equal by default), `striped()` zebra stripes, controlled row selection + `on_row_click()`, and ↑ / ↓ / Home / End row navigation (virtual mode reveals the target row); header sorting via `sortable()` + `sort()` + `on_sort()`, multi-selection via `selectable()` + `selected_rows()` + `on_selected_rows()`, automatic empty state for no data; built-in pagination via `pagination(page, page_size)` + `on_page_change()` (callbacks still use global indices, and Select All affects only the current page); expandable rows via `row_detail()` + `expanded_rows()` + `on_expand()`, `fixed_left()` / `fixed_right_columns(n)` pin columns on either side + horizontal scrolling (mutually exclusive with expandable rows), `resizable_columns(true)` enables pointer/keyboard column resizing, `filterable()` + `filter()` + `on_filter_change()` filtering, `editable_columns()` + `editing()` + `on_edit_start()` / `on_cell_change()` / `on_edit_end()` controlled cell editing, `bordered()` full borders, `show_header(bool)` header visibility |
+| `DataTable` | Stable-key data table: each `DataRow::new(key, cells)` row is identified by a business key, so selections and the keyboard cursor never leak across sorting / filtering / paging; `DataColumn` supports `width()` / `align()` / `sortable()` / `render()` rich cells (avatars, badges, progress bars, etc.); multi-select via `selectable()` + `selected_keys()` + `on_selected_keys()` (Ctrl to toggle, Shift for ranges), ↑ / ↓ / Home / End keyboard navigation, `striped()` / `bordered()` / `empty()`; row heights are fixed, so custom cell content must fit the row |
 | `Tree` | Tree widget: nested `TreeNode` entries (`Clone`), controlled expanded set / selected id, `on_toggle()` / `on_select()`; `checkable()` + `checked()` + `on_check()` parent-child checkbox synchronization, `draggable()` + `on_drop_node(&TreeDrop)` drag-to-move (the caller restructures the tree with `take_node()` / `find_node_mut()` / `push_child()`) |
 | `TreeTable` | Hierarchical table: multi-column `TreeTableNode` rows with controlled expanded / selected / checked sets and stable node-ID callbacks; parent-child checkbox synchronization and mixed state; arrow / Home / End / Left / Right / Enter / Space keyboard operation; fixed-row-height `virtualized(height)` scrolling with selected-row follow-focus |
 | `List` | List: `ListItem` title / description / avatar / `extra()` right-side element, `header()` / `footer()`; controlled `selected()` + `on_select()`, click and ↑ / ↓ / Home / End navigation, with automatic reveal in virtual mode |
@@ -114,6 +117,7 @@ Following the purpose-based grouping in the Ant Design component overview, each 
 | `CountBadge` | Numeric badge: top-right count, `max()` overflow as 99+, `dot()` mode, `show_zero()`, `size(BadgeSize::Small)`, custom `color()`, `offset(x, y)`, `title()` and `aria_label()` |
 | `Avatar` | Avatar: first character of the name or an `image()`; falls back to the initial while loading or on failure; controlled `image_error()` + `on_image_error()` callback; `size()` scales text with custom dimensions; `square()` rounded-square shape |
 | `ImageView` | Image: wraps GPUI `img`; supports local files / HTTP(S) / in-memory frames, `fit_cover()` / `fit_contain()` / `fit_fill()` / `rounded()` / `grayscale()`, with built-in loading and failure placeholders; pair remote images with `RemoteImageCache` for bounded LRU, timeout, retry, and size limits |
+| `ImagePreview` | Image preview overlay (`Entity`): multi-image ‹ › browsing with a counter, 1.0~4.0 proportional zoom, drag panning with symmetric clamping, and 90° rotation; ← → / Home / End / + − / 0 / R / Shift+R / Esc keyboard support; remote images reuse `RemoteImageCache`, and pairing with `Markdown::on_image` opens inline images enlarged |
 | `VideoPlayer` | Video player (**Windows only**): Media Foundation background decoding, built-in play/pause button + draggable progress bar, `play()` / `pause()` / `seek()`; is itself an `Entity` |
 | `Carousel` | Carousel: `ImageSource` list, ‹ › cyclic navigation + bottom-dot direct access + counter, controlled `current()`; requires a unique id |
 | `BarChart` | Bar chart: `BarDatum` label + value + per-bar color, `height()` / `max()` |
@@ -141,8 +145,8 @@ Following the purpose-based grouping in the Ant Design component overview, each 
 | Widget | Description |
 |---|---|
 | `Alert` | Alert: `info()` / `success()` / `warning()` / `danger()`, `description()` / `on_close()`, `banner()` full-width mode (no border or rounded corners) |
-| `Modal` | Modal dialog: overlay + centered card, `width()` card width, `closable()` / `mask_closable()` control ✕ and overlay closing, `footer()` action area, `id()` unique instance id (derived from the title by default); must be rendered outside the scrolling container |
-| `Drawer` | Drawer: overlay + side-sliding panel, `placement(DrawerPlacement)` left / right (right by default), `width()` / `footer()`, `closable()` / `mask_closable()`, `id()` unique instance id (derived from the title by default); must be rendered outside the scrolling container |
+| `Modal` | Modal dialog: overlay + centered card, `width()` card width, `closable()` / `mask_closable()` / `keyboard_closable()` closing controls, `initial_focus(OverlayInitialFocus)`, `footer()` action area, `id()` unique instance id (derived from the title by default); Tab / Shift+Tab trapping and focus restoration; must be rendered outside the scrolling container |
+| `Drawer` | Drawer: overlay + side-sliding panel, `placement(DrawerPlacement)` left / right (right by default), `width()` / `footer()`, `closable()` / `mask_closable()` / `keyboard_closable()`, `initial_focus(OverlayInitialFocus)`, `id()` unique instance id (derived from the title by default); shares the overlay focus stack with Modal; must be rendered outside the scrolling container |
 | `ToastStack` | Toast stack: top-center overlay, four `ToastItem` types, stable keys + `on_dismiss`, controlled entries, ✕ removal |
 | `ToastHost` | Self-managed toasts: default 3s / 4.5s / 6s expiry, hover pause, stable keys, `max_count` drops oldest, one ticker; `Duration::ZERO` is persistent |
 | `NotificationStack` | Notification stack: top-right overlay, `NotificationItem` title / description / type / `action()` button, stable keys + `on_dismiss`, controlled entries |
@@ -179,7 +183,7 @@ The `motion` module provides shared motion primitives: control state transitions
 
 ## Advanced and Host Modules
 
-The following 8 modules are public and fully covered in the [controls reference](docs/controls-reference.en.md#x-advanced-and-host-modules). They are not folded into the 107 documented controls / 110 entries, and the total is not presented as 111.
+The following 8 modules are public and fully covered in the [controls reference](docs/controls-reference.en.md#x-advanced-and-host-modules). They are not folded into the 109 documented controls / 112 entries, and the total is not presented as 113.
 
 | Module | State Model | Purpose |
 |---|---|---|
@@ -189,7 +193,7 @@ The following 8 modules are public and fully covered in the [controls reference]
 | `Terminal` | `Entity` | VT/ANSI terminal grid, scrollback, search, selection, and PTY input bridging |
 | `CodeEditor` | Preset factory | Returns a configured `Entity<TextArea>` with line-level syntax highlighting |
 | `CommandBar` | `Entity` | Command input, history navigation, snippet completion, and snippet management |
-| `DropZone` | `RenderOnce` | Accepts external OS file drops and routes paths by extension |
+| `DropZone` | `RenderOnce` | Accepts external OS path drops with extension / directory filtering, multiple-selection limits, and accept / reject routing |
 | `TitleBar` | `RenderOnce` | Custom title bar, window buttons, and native Windows hit-test areas |
 
 ## Using It in Other Projects
@@ -304,7 +308,7 @@ cargo run --example gen_assets   # Regenerate the demo video examples/assets/sam
   and use `.child(input.clone())` in render; read with `input.read(cx).text()`,
   and write with `input.update(cx, |i, cx| i.set_text("…", window, cx))`.
   Enhanced input widgets (TextArea / PasswordInput / SearchInput / NumberInput / TagInput /
-  Autocomplete / CommandPalette) are likewise `Entity` values and use the same creation and read/write patterns
+  Autocomplete / AsyncCombobox / CommandPalette) are likewise `Entity` values and use the same creation and read/write patterns
   (NumberInput uses `value()` / `set_value()`, and TagInput uses `tags()`).
 - **Slider requires a unique id**: `Slider::new("volume", value)`; do not duplicate it within the same window.
 - **Scrollbar binds a persistent ScrollHandle**: `Scrollbar::horizontal/vertical(id, handle)`; the handle must be stored in a view field or in `window.use_keyed_state` so it persists across frames, and the scrolling container must attach `.track_scroll(&handle)` (the two share an offset, so `set_offset` can actually drive scrolling, and the wheel updates the thumb in real time); do not duplicate ids within the same window.

@@ -2,7 +2,7 @@
 
 # gpui-widgets Controls Reference
 
-> This reference documents the library's **103 documented controls / 106 entries** and also covers **8 public advanced/host modules**. Every entry includes its **purpose, creation signature, state model, properties, callbacks (with exact types), minimal example, and caveats**.
+> This reference documents the library's **105 documented controls / 108 entries** and also covers **8 public advanced/host modules**. Every entry includes its **purpose, creation signature, state model, properties, callbacks (with exact types), minimal example, and caveats**.
 >
 > Companion documentation:
 > - [`README.en.md`](../README.en.md): a control category overview and usage conventions (quick reference).
@@ -20,7 +20,7 @@
 - [III. Layout](#iii-layout): Row/Col · Header/Sider/Content/Footer · Space · Splitter · Scrollbar · Flex · Affix · StatusBar
 - [IV. Navigation](#iv-navigation): Anchor · Breadcrumb · DropdownMenu · MenuBar · NavMenu · Pagination · Steps · Tabs · ContextMenu · FloatButton · CommandPalette
 - [V. Data Entry](#v-data-entry): TextInput … FormItem (28 controls)
-- [VI. Data Display](#vi-data-display): Table … Tour (33 controls)
+- [VI. Data Display](#vi-data-display): Table … Tour (35 controls)
 - [VII. Feedback](#vii-feedback): Alert … Watermark (12 controls)
 - [VIII. Utilities and Theming](#viii-utilities-and-theming): misc · theme · FpsMeter
 - [IX. AI Conversations](#ix-ai-conversations): Welcome · Prompts · Bubble · Sender · Conversations · ThoughtChain
@@ -787,6 +787,35 @@ Filters candidates as the user types. **Entity**.
 - **Capabilities**: filters candidates case-insensitively; ↑↓ to select / Enter to confirm.
 - **Callback**: `on_select(&SharedString)` (3 arguments; returns the selected candidate).
 
+### AsyncCombobox · Asynchronous Remote Search
+
+A remote-query dropdown. **Entity**. Query futures run in the background; the UI thread only commits their results.
+
+- **Creation**: `cx.new(|cx| AsyncCombobox::new(cx, loader))`. The loader receives a `SharedString` and returns a boxed, `Send + 'static` future resolving to `Result<Vec<SharedString>, SharedString>`.
+- **Debounce and cancellation**: 250ms by default; `debounce(Duration)` adjusts it and zero queries immediately. New input, closing, selection, or retry drops the previous timer / request task and increments a generation, so only the latest generation can commit.
+- **Query length**: `min_query_length(usize)` counts Unicode characters, defaults to 1; 0 permits an empty query.
+- **States**: waiting for input / loading / empty / error / retry. In an error state, Enter or the Retry button immediately requeries without debounce.
+- **Keyboard**: ↑↓ cycles the highlight, Home / End jumps to the first / last item and scrolls it into view, Enter selects, Esc closes, and Tab closes while moving focus onward.
+- **Reading / writing and callbacks**: `text(&App)`, `selected()`, `set_text(text, window, cx)` (writes and queries using the current debounce policy), `retry(cx)`, and `on_select(&SharedString)` (3 arguments).
+- **Cancellation boundary**: the held Rust future is cancelled. If the loader calls `detach` or starts its own detached work, server-side termination cannot be guaranteed; the generation guard still prevents stale UI updates.
+- **HTTP policy**: the widget does not bundle a network client, timeout, or automatic retry. Configure request / response-body timeouts through GPUI's `HttpClient` in the loader and add bounded retries there as needed. Results currently use display text as their value; stable ids and rich cells are not modeled.
+
+```rust
+let search = cx.new(|cx| {
+    AsyncCombobox::new(cx, move |query| {
+        Box::pin(async move {
+            Ok(vec![format!("{query} result").into()])
+        })
+    })
+    .debounce(Duration::from_millis(250))
+    .min_query_length(2)
+    .on_select(cx.listener(|this, item, _, cx| {
+        this.selected = Some(item.clone());
+        cx.notify();
+    }))
+});
+```
+
 ### Mentions · @ Mention Input
 
 Opens candidate suggestions when typing @. **Entity**.
@@ -907,12 +936,13 @@ Click-to-position + dragging. **Controlled component**, **requires a unique ID**
 
 - **Creation**: `Slider::new(id, value: f32)`.
 - **Properties**: `range(min, max)`; `step(f32)`; `vertical()`: vertical orientation; `marks(vec)`: tick dots + labels.
-- **Callback**: `on_change(&f32)` (3 arguments).
+- **Callbacks**: `on_change(&f32)` (3 arguments) reports continuous updates; `on_commit(&f32)` (3 arguments) commits the latest drag value on mouse release. Each keyboard adjustment and each accessibility SetValue / Increment / Decrement action also commits once. Behavior is unchanged when `on_commit` is omitted.
 - **Caveat**: multiple instances in the same window require unique IDs, or drag / hover state will interfere.
 
 ```rust
 Slider::new("volume", self.volume).range(0., 100.).step(1.)
     .on_change(cx.listener(|this, v, _, cx| { self.volume = *v; cx.notify(); }))
+    .on_commit(cx.listener(|this, v, _, cx| { self.save_volume(*v); }))
 ```
 
 ### Rating · Star Rating
@@ -1001,6 +1031,33 @@ A dashed box that triggers an upload when clicked. **Controlled component**.
 - **Properties**: `text(t)` / `hint(t)`: labels; `disabled()`.
 - **Callback**: `on_click(&mut Window, &mut App)` (**2 arguments**).
 - **Caveat**: **click-triggered only**; the caller implements the file dialog / upload logic. Native drag-and-drop is not built in.
+
+### UploadField · Unified File Entry
+
+Click the whole area to open the native file / directory dialog, or drop OS files directly. **Controlled component**, **requires a unique ID**.
+
+- **Creation**: `UploadField::new(id: impl Into<ElementId>)`.
+- **Properties**: `title(...)` / `hint(...)`; `accept<I, S>(I)` extension filter; `height(f32)`; `multiple(bool)` (default `true`); `directories(bool)` (default `false`); `disabled(bool)`.
+- **Callbacks**: `on_accept(Fn(&[PathBuf], &mut Window, &mut App))` and `on_reject(Fn(&[PathBuf], &mut Window, &mut App))`, both **3 arguments**. Asynchronous dialog results are delivered through the originating window handle and safely discarded if that window has closed.
+- **Filtering**: extension matching is case-insensitive. With `directories(true)`, only directories are accepted; files (including when the extension filter is empty) go to `on_reject`. With `multiple(false)`, both dialog and drop batches accept only the first matching path and send the rest to `on_reject`. GPUI's native path dialog has no extension filter, so it lists all files and UploadField applies the shared filter after selection.
+- **Keyboard**: the parent exposes Button semantics; Enter / Space opens the dialog when focused, with no duplicate activation after canceling or choosing.
+- **Cancel / disabled**: canceling the dialog triggers no callback; disabled mode opens no dialog and registers no drag handling.
+
+```rust
+use gpui_widgets::UploadField;
+
+UploadField::new("attachment")
+    .title("Click to select or drop files")
+    .accept(["rs", "toml"])
+    .on_accept(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+        this.files.extend(paths.iter().cloned());
+        cx.notify();
+    }))
+    .on_reject(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+        this.rejected = paths.to_vec();
+        cx.notify();
+    }))
+```
 
 ### UploadList · Uploaded File List
 
@@ -1117,6 +1174,51 @@ Table::new("users", vec!["Name".into(), "Phone".into(), "Status".into()], rows)
 ```
 
 See [`examples/data_grid.rs`](../examples/data_grid.rs) for the complete DataGrid interaction example.
+
+### DataTable · Stable-Key Data Table
+
+A data table that identifies rows by a business key and delegates cell rendering to per-column closures. **Controlled component**, **requires a unique ID**. It coexists with `Table`: `Table` is index-based (best for paging / expandable rows / editing), while `DataTable` is key-based (best for frequent sorting / filtering with rich cells).
+
+- **Creation**:
+  - `DataRow::new(key, cells)`: `key` must be unique within the table, `cells` holds the text columns; read via `key()` / `text(col)` / `cells()`.
+  - `DataColumn::new(title)`: `width(px)` fixed width (unset columns share the remaining space), `align(DataColumnAlign::{Left, Center, Right})`, `sortable(true)`, and `render(fn(&DataRow, usize, &mut Window, &mut App) -> AnyElement)` for rich cells.
+  - `DataTable::new(id, columns, rows)`.
+- **Properties**: `striped(bool)`, `bordered()`, `show_header(bool)`, `empty(text)`.
+- **Selection and sorting (controlled)**:
+  - `selected(Option<SharedString>)` + `on_row_click(&SharedString)`: whole-row click callback.
+  - `selectable(true)` + `selected_keys(Vec<SharedString>)` + `on_selected_keys(&Vec<SharedString>)`: checkbox multi-select; Ctrl toggles, Shift selects ranges, and header Select All affects only currently visible rows.
+  - `sort(Option<(col, desc)>)` + `on_sort(&(usize, bool))`: header arrow and callback state; the caller performs the actual row sorting.
+- **Keyboard**: once the table is focused, ↑ / ↓ / Home / End move through the **current visible order** and sync selection to the target row.
+- **Caveats**:
+  - Duplicate row keys trigger a `debug_assert`; pre-check with `data_table_duplicate_keys()`.
+  - Row heights are fixed (same theme height as `Table`), so `render()` content must manage its own height and overflow.
+  - Interactive elements inside cells must call `cx.stop_propagation()`, otherwise clicks also trigger the row click.
+  - Selected keys of hidden rows survive filtering / sorting and are restored when the row becomes visible again.
+
+```rust
+DataTable::new(
+    "team",
+    vec![
+        DataColumn::new("Member").width(px(200.)).sortable(true).render(|row, _, _, _| {
+            div().flex().items_center().gap_2()
+                .child(Avatar::new(row.text(0)).size(px(24.)))
+                .child(row.text(0).to_string())
+                .into_any_element()
+        }),
+        DataColumn::new("City").sortable(true),
+        DataColumn::new("Status").width(px(90.)).render(|row, _, _, _| {
+            Badge::new(row.text(2)).success().into_any_element()
+        }),
+    ],
+    vec![DataRow::new("u-1", ["Zhang", "Shanghai", "Active"])],
+)
+.striped(true)
+.selectable(true)
+.selected_keys(self.checked.clone())
+.on_selected_keys(cx.listener(|this, keys, _, cx| { this.checked = keys.clone(); cx.notify(); }))
+.sort(self.sort)
+.on_sort(cx.listener(|this, sort, _, cx| { this.sort = Some(*sort); cx.notify(); }))
+```
 
 ### Tree · Tree
 
@@ -1419,6 +1521,37 @@ remote_image_cache(cache.clone()).child(
 )
 ```
 
+### ImagePreview · Image Preview
+
+A full-screen image preview overlay with multi-image browsing, proportional zoom, drag panning, and 90° rotation. **Stateful `Entity`**; pair it with `Markdown::on_image` so clicking an inline image opens it enlarged.
+
+- **Placement**: Render the `ImagePreviewState` entity last in the root view (the root needs `.relative()`, the same overlay convention as Modal) and open it via `open()`. The overlay must live outside scroll containers.
+- **Creation**: `cx.new(|cx| ImagePreviewState::new(cx))`; `set_id(id)` distinguishes multiple previews in one window; `set_remote_cache(cache)` makes remote URLs reuse `RemoteImageCache` results so rotation never re-downloads.
+- **Open / browse**: `open(Vec<ImagePreviewItem>, start, cx)` (out-of-range `start` clamps to the last page); `ImagePreviewItem::from_src(src)` routes by address (`http(s)://` and `data:` as URLs, everything else as local file paths), or use `from_file` / `from_render` for explicit sources and `alt()` for the title and accessible name; `next()` / `previous()` / `first()` / `last()`; `close(window, cx)`.
+- **Zoom / rotate**: `zoom_in()` / `zoom_out()` (1.0~4.0 in 1.25 steps) / `reset_zoom()`; `rotate_cw()` / `rotate_ccw()` reorder the pixel buffer in the background by 90° and cache the result, showing "旋转中…" while busy.
+- **Keyboard**: ← → browse, Home / End first / last, + − zoom, 0 reset, R clockwise / Shift+R counter-clockwise, Esc close through the overlay focus stack (focus is restored on close).
+- **Layout**: The viewport size is measured before painting; proportional scaling and panning come from pure functions with absolute positioning, with no reliance on percentage-based container layout. Drag panning is clamped symmetrically so no gap appears beyond the image.
+- **Accessibility**: The root is a focus scope named "图片预览" (`<key>-focus-scope`); toolbar and page buttons all have names and stable ids.
+
+```rust
+use gpui_widgets::{ImagePreviewItem, ImagePreviewState, Markdown};
+
+let preview = cx.new(|cx| ImagePreviewState::new(cx));
+let preview_for_markdown = preview.clone();
+let markup = Markdown::new(text).on_image(move |src, alt, _, cx| {
+    let item = ImagePreviewItem::from_src(src).alt(alt);
+    preview_for_markdown.update(cx, |preview, cx| preview.open(vec![item], 0, cx));
+});
+
+div()
+    .relative()
+    .size_full()
+    .child(scroll_body)
+    .child(preview)
+```
+
+- **Notes**: Remote images outside `remote_image_cache(...)` fall back to GPUI's native loading. Local files, embedded assets, and SVG are decoded in the background after opening; a loading placeholder shows until decoding finishes.
+
 ### VideoPlayer · Video Player
 
 **Windows only**. **Entity**.
@@ -1640,9 +1773,11 @@ Alert::new("Operation successful").success().description("Your data has been sav
 A backdrop + centered card. **Controlled component**.
 
 - **Creation**: `Modal::new(title)`.
-- **Properties**: `width(px)`: card width; `closable()`: ✕ close button; `mask_closable()`: close on backdrop click; `footer(el)`: action area; `open(bool)`: controlled visibility.
+- **Properties**: `width(px)`: card width; `closable()`: ✕ close button; `mask_closable()`: close on backdrop click; `keyboard_closable()`: Escape close (default `true`); `initial_focus(OverlayInitialFocus)`: initial focus; `footer(el)`: action area.
+- **Initial focus**: `OverlayInitialFocus::First` (default), `Last`, or `Handle(FocusHandle)`; a handle outside the current overlay falls back to the scope.
+- **Focus management**: focus enters the overlay on open; Tab / Shift+Tab stay inside; Escape and backdrop / ✕ close only the top overlay; focus returns to the opener on close.
 - **Callback**: `on_close(&mut Window, &mut App)` (**2 arguments**).
-- **Caveat**: **must be rendered outside the scroll container** (as the last child of the root view).
+- **Caveat**: **must be rendered outside the scroll container** (as the last child of the root view), and the root view needs `.relative()`; the host controls visibility by conditional rendering.
 
 ```rust
 let entity = cx.entity();
@@ -1662,9 +1797,10 @@ if self.modal_open {
 A backdrop + side-sliding panel. **Controlled component**.
 
 - **Creation**: `Drawer::new(title)`.
-- **Properties**: `placement(DrawerPlacement)`: left / right (right by default); `width(px)`; `footer(el)`; `closable()` / `mask_closable()`; `open(bool)`.
+- **Properties**: `placement(DrawerPlacement)`: left / right (right by default); `width(px)`; `footer(el)`; `closable()` / `mask_closable()`; `keyboard_closable()`: Escape close (default `true`); `initial_focus(OverlayInitialFocus)`.
+- **Focus management**: shares the overlay stack with Modal; Tab / Shift+Tab do not escape to the background; only the top overlay closes, and focus is restored after close.
 - **Callback**: `on_close(&mut Window, &mut App)` (**2 arguments**).
-- **Caveat**: **must be rendered outside the scroll container**.
+- **Caveat**: **must be rendered outside the scroll container**, and the root view needs `.relative()`; the host controls visibility by conditional rendering.
 
 ### ToastStack · Toast Stack
 
@@ -1912,7 +2048,7 @@ A conversation suite comparable to antd X: conversation switching, prompts, mess
 
 ## X. Advanced and Host Modules
 
-All 8 modules below are public through `pub mod` / `pub use` in `src/lib.rs`. They are documented separately: **they are not folded into the 103 documented controls / 106 entries, and the total is not presented as 107**.
+All 8 modules below are public through `pub mod` / `pub use` in `src/lib.rs`. They are documented separately: **they are not folded into the 105 documented controls / 108 entries, and the total is not presented as 109**.
 
 ### HotkeyInput · Hotkey Recorder
 
@@ -1997,19 +2133,20 @@ MarkdownEditor::new(self.markdown.clone())
 - **State model**: Stateless `RenderOnce`; the host rebuilds it with the source text and options on each render. It stores no controlled value.
 - **Creation**: `Markdown::new(source: impl Into<SharedString>) -> Self`.
 - **Properties**: `compact()` selects compact chat-bubble metrics; `text_size(f32)` overrides the body size and scales headings / code proportionally; `code_action(CodeAction)` may be called repeatedly to append an action to every fenced code block; `code_copy_labels(copy, copied)` overrides the copy button's normal / copied labels.
-- **Callbacks**: `on_link(Fn(&str, &mut Window, &mut App))` receives the URL. The handler in `CodeAction::new(label, Fn(&str, &mut Window, &mut App))` receives the code-block text.
+- **Callbacks**: `on_link(Fn(&str, &mut Window, &mut App))` receives the URL; `on_image(Fn(&str, &str, &mut Window, &mut App))` receives the image source and alt text (typically forwarded to `ImagePreviewState::open`); the handler in `CodeAction::new(label, Fn(&str, &mut Window, &mut App))` receives the code-block text.
 - **Minimal example**:
 
 ```rust
 use gpui_widgets::{CodeAction, Markdown};
 
-Markdown::new("# Result\n\n**Done** — [docs](https://example.com)\n\n```rust\nfn main() {}\n```")
+Markdown::new("# Result\n\n**Done** — [docs](https://example.com)\n\n![photo](d:/assets/photo.png)\n\n```rust\nfn main() {}\n```")
     .on_link(|url, _, _| println!("open: {url}"))
+    .on_image(|src, alt, _, _| println!("image: {alt} {src}"))
     .code_action(CodeAction::new("Insert", |code, _, _| println!("{code}")))
 ```
 
-- **Supported syntax**: Heading levels 1~6, paragraphs, nested ordered / unordered lists, task lists, quotes, rules, table-column alignment, backtick / tilde fenced code blocks, bold / italic / strikethrough / inline code / links / bare-URL autolinks.
-- **Caveats**: The handwritten, dependency-free parser covers only the subset above. It does not render images (`![alt](url)` produces clickable alt text), raw HTML, footnotes, or other full-GFM features; other unsupported content degrades to text. Task-list boxes are display-only and have no toggle callback. Use `compact()` / `text_size()` / `code_copy_labels()` to adapt narrow panels and host languages.
+- **Supported syntax**: Heading levels 1~6, paragraphs, nested ordered / unordered lists, task lists, quotes, rules, table-column alignment, backtick / tilde fenced code blocks, images (`![alt](url "title")` rendered through `ImageView`, with the title shown as a caption), bold / italic / strikethrough / inline code / links / bare-URL autolinks.
+- **Caveats**: The handwritten, dependency-free parser covers only the subset above. It does not support raw HTML, footnotes, or other full-GFM features; other unsupported content degrades to text. Images inside paragraphs take a full line each and are clickable only when `on_image` is set. Task-list boxes are display-only and have no toggle callback. Use `compact()` / `text_size()` / `code_copy_labels()` to adapt narrow panels and host languages.
 
 ### TransferManager · Transfer Task Manager
 
@@ -2139,7 +2276,7 @@ let bar = cx.new(|cx| CommandBar::new(cx)
 - **Purpose**: Accepts files / folders dragged in from the OS and partitions them into accepted and rejected paths by extension.
 - **State model**: Stateless `RenderOnce`; filter rules and callbacks are supplied on each render. It stores neither files nor upload progress.
 - **Creation**: `DropZone::new(id: impl Into<ElementId>) -> Self`.
-- **Properties**: `icon(...)` / `title(...)` / `hint(...)`; `accept<I, S>(I) where I: IntoIterator<Item = S>, S: Into<SharedString>`; `height(f32)` (default 132); `disabled(bool)`. Extensions are supplied without a dot, an empty list accepts everything, and matching is case-insensitive.
+- **Properties**: `icon(...)` / `title(...)` / `hint(...)`; `accept<I, S>(I) where I: IntoIterator<Item = S>, S: Into<SharedString>`; `accept_directories(bool)` (default `false`; when enabled, only directories are accepted); `multiple(bool)` (default `true`; when disabled, only the first matching path is accepted); `height(f32)` (default 132); `disabled(bool)`. Extensions are supplied without a dot. In file mode, an empty list accepts everything, and matching is case-insensitive.
 - **Helper**: `is_accepted(&Path, &[SharedString]) -> bool`.
 - **Callbacks**: `on_drop(Fn(&[PathBuf], &mut Window, &mut App))` and `on_reject(Fn(&[PathBuf], &mut Window, &mut App))` receive accepted / rejected path slices respectively.
 - **Minimal example**:
@@ -2154,7 +2291,7 @@ DropZone::new("source-drop")
     .on_reject(|paths, _, _| { /* show rejected paths */ })
 ```
 
-- **Caveats**: It only handles `ExternalPaths` converted by GPUI from platform `FileDropEvent` values and does not read files itself. Each drop is partitioned by extension, so a mixed batch may invoke both callbacks. `can_drop` requires at least one accepted path, so **a fully rejected batch does not invoke `on_reject`**. Disabled mode registers no drag handling. Multiple areas in one window require unique ids.
+- **Caveats**: It only handles `ExternalPaths` converted by GPUI from platform `FileDropEvent` values and does not read files itself. Each drop is partitioned by extension, so a mixed batch may invoke both callbacks. A fully accepted batch invokes only `on_drop`; a fully rejected batch invokes only `on_reject` while still receiving drag highlight and drop feedback. Disabled mode registers no drag handling. Multiple areas in one window require unique ids.
 
 ### TitleBar · Custom Title Bar
 
@@ -2213,6 +2350,7 @@ TitleBar::new("My App")
 | Stepper | `on_change` | `&f32` | 3 |
 | TagInput | `on_change` | `&Vec<SharedString>` | 3 |
 | Autocomplete | `on_select` | `&SharedString` | 3 |
+| AsyncCombobox | `on_select` | `&SharedString` | 3 |
 | Mentions | `on_change` / `on_select` | `&str` / `&SharedString` | 3 |
 | Select | `on_select` / `on_open_change` | `&usize` / `&bool` | 3 |
 | Select | `on_clear` | — | 2 |
@@ -2232,6 +2370,7 @@ TitleBar::new("My App")
 | ColorPicker | `on_change` / `on_open_change` | `&Rgba` / `&bool` | 3 |
 | Transfer | `on_change` / `on_select` | `&Vec<SharedString>` | 3 |
 | Upload | `on_click` | — | 2 |
+| UploadField | `on_accept` / `on_reject` | `&[PathBuf]` | 3 |
 | UploadList | `on_remove` | `&usize` | 3 |
 | FilePicker | `on_pick` | `&Vec<PathBuf>` (no Window) | Special |
 | Table | `on_row_click` / `on_page_change` / `on_expand` | `&usize` | 3 |
@@ -2294,6 +2433,7 @@ These controls are **created once with `cx.new(|cx| T::new(cx))`**, attached wit
 | OtpInput | `OtpInput::new(cx, length)` | `value()` / `set_value(s, cx)` / `clear(cx)` / `is_complete()` |
 | SearchInput | `SearchInput::new(cx)` | Same as TextInput |
 | Autocomplete | `Autocomplete::new(cx, items)` | Same as TextInput |
+| AsyncCombobox | `AsyncCombobox::new(cx, loader)` | `text(cx)` / `selected()` / `set_text(s, window, cx)` / `retry(cx)` |
 | Mentions | `Mentions::new(cx)` | Same as TextInput |
 | NumberInput | `NumberInput::new(cx)` | `value()` / `set_value()` |
 | TagInput | `TagInput::new(cx)` | `tags()` |
@@ -2308,6 +2448,7 @@ These controls are **created once with `cx.new(|cx| T::new(cx))`**, attached wit
 | Terminal | `Terminal::new(cx)` | `write` / `resize` / search / selection / scrolling / buffer reads |
 | CommandBar | `CommandBar::new(cx)` | `text` / `set_text` / history / snippets / `submit` |
 | CodeEditor (factory returning TextArea) | `cx.new(\|cx\| CodeEditor::new(cx, language))` | Entity type is `Entity<TextArea>`; use `CodeEditor::set_language` and TextArea APIs |
+| ImagePreview | `cx.new(\|cx\| ImagePreviewState::new(cx))` | `open(items, start, cx)` / `next` / `previous` / `first` / `last` / `close(window, cx)` |
 
 > `Markdown` / `TransferManager` / `DropZone` / `TitleBar` are `RenderOnce` values. `CodeEditor` itself is not an Entity; only the `TextArea` it returns needs to be wrapped in one.
 
@@ -2315,7 +2456,7 @@ These controls are **created once with `cx.new(|cx| T::new(cx))`**, attached wit
 
 Multiple instances in the same window must have unique IDs (hover / drag / keyed state is determined by `ElementId`):
 
-`Slider` `Splitter` `Scrollbar` `Affix` `StatusBar` `Toolbar` `Select` `MultiSelect` `Cascader` `TreeSelect` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `UploadList` `Table` `TreeTable` `Tree` `Calendar` `Carousel` `Accordion` `Popover` `Popconfirm` `ContextMenu` `DropdownMenu` `MenuBar` `NavMenu` `Pagination` `FloatButton` `Rating` `Stepper` `OtpInput` `NotificationCenter` `HotkeyInput` `TransferManager` `Terminal` `CommandBar` `DropZone` `TitleBar`
+`Slider` `Splitter` `Scrollbar` `Affix` `StatusBar` `Toolbar` `Select` `MultiSelect` `Cascader` `TreeSelect` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `UploadList` `Table` `DataTable` `TreeTable` `Tree` `Calendar` `Carousel` `Accordion` `Popover` `Popconfirm` `ContextMenu` `DropdownMenu` `MenuBar` `NavMenu` `Pagination` `FloatButton` `Rating` `Stepper` `OtpInput` `NotificationCenter` `HotkeyInput` `TransferManager` `Terminal` `CommandBar` `DropZone` `TitleBar` `ImagePreview`
 
 > `Upload::new()` uses the default ID `"upload-area"`. Multiple Upload instances must be distinguished with `.id(…)`, or their hover state will interfere.
 
@@ -2334,7 +2475,7 @@ A: They belong to the **2-argument family** (no event argument). Use a `cx.entit
 A: Their IDs are duplicated. Use a unique ID for every instance in the same window (build it from the index / business key in lists).
 
 **Q: Are Modal / Drawer clipped by the scroll container or positioned incorrectly?**
-A: They must be rendered **outside the scroll container** (as the last child of the root view). The same applies to ToastStack / ToastHost / NotificationStack / NotificationHost / NotificationCenter / Tour / CommandPalette.
+A: They must be rendered **outside the scroll container** (as the last child of the root view). The same applies to ToastStack / ToastHost / NotificationStack / NotificationHost / NotificationCenter / Tour / CommandPalette / ImagePreview.
 
 **Q: Does the Scrollbar thumb not move / not respond to the scroll wheel?**
 A: The `ScrollHandle` is not persisted across frames, or the scroll container lacks `.track_scroll(&handle)`. Both must share the same handle (store it in a view field or `window.use_keyed_state`).

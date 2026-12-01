@@ -6,11 +6,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, CursorStyle, ElementId, IntoElement, MouseButton, ParentElement, Pixels, Role,
-    SharedString, Window, div, prelude::*, px,
+    AnyElement, App, CursorStyle, ElementId, IntoElement, MouseButton, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, Window, div, prelude::*, px,
 };
 
 use crate::a11y::{self, Semantics};
+use crate::feedback::focus_scope::{
+    OverlayCloser, OverlayInitialFocus, RenderOnceElement, focus_scope,
+};
 use crate::{
     motion, theme,
     theme::metric::{ModalMetric, modal_style},
@@ -40,10 +43,13 @@ pub struct Modal {
     width: Pixels,
     closable: bool,
     mask_closable: bool,
+    keyboard_closable: bool,
+    initial_focus: OverlayInitialFocus,
     on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     /// 关闭图标工厂：传入关闭按钮的 group 名，返回自定义图标元素（如 SVG）。
     /// 未设置时回退到内置 ✕ 字形。
     close_icon_factory: Option<Rc<dyn Fn(SharedString) -> AnyElement>>,
+    close_icon: Option<AnyElement>,
 }
 
 impl Modal {
@@ -56,8 +62,11 @@ impl Modal {
             width: px(520.),
             closable: true,
             mask_closable: true,
+            keyboard_closable: true,
+            initial_focus: OverlayInitialFocus::First,
             on_close: None,
             close_icon_factory: None,
+            close_icon: None,
         }
     }
 
@@ -94,7 +103,19 @@ impl Modal {
         self
     }
 
-    /// 关闭回调（点击遮罩或 ✕ 时触发）
+    /// Esc 是否关闭（默认 true）；仅最上层浮层响应
+    pub fn keyboard_closable(mut self, closable: bool) -> Self {
+        self.keyboard_closable = closable;
+        self
+    }
+
+    /// 初始焦点：默认第一个可 Tab 控件，也可指定最后一个或固定句柄
+    pub fn initial_focus(mut self, target: OverlayInitialFocus) -> Self {
+        self.initial_focus = target;
+        self
+    }
+
+    /// 关闭回调（点击遮罩、✕ 或 Esc 时触发）
     pub fn on_close(mut self, listener: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(listener));
         self
@@ -130,15 +151,27 @@ impl ParentElement for Modal {
 }
 
 impl IntoElement for Modal {
-    type Element = AnyElement;
+    type Element = RenderOnceElement<Self>;
 
-    fn into_element(self) -> Self::Element {
+    fn into_element(mut self) -> Self::Element {
+        if self.closable
+            && self.on_close.is_some()
+            && let Some(factory) = self.close_icon_factory.take()
+        {
+            let group: SharedString = "modal-close-grp".into();
+            self.close_icon = Some(factory(group));
+        }
+        RenderOnceElement::new(self)
+    }
+}
+
+impl RenderOnce for Modal {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let m = theme::with(ModalMetric::resolve);
         let style = theme::with(modal_style);
         let (shadow, title_weight) =
             theme::with(|t| (t.shadow_secondary.0.clone(), t.font_weight_strong));
         let on_close = self.on_close.clone();
-        let close_icon_factory = self.close_icon_factory.clone();
         let (close_id, backdrop_id) = element_ids(self.id.as_deref(), &self.title);
         let dialog_id = format!(
             "modal-dialog-{}",
@@ -147,6 +180,8 @@ impl IntoElement for Modal {
         let dialog_semantics = Semantics::new(Role::Dialog, self.title.clone())
             .id(dialog_id.clone())
             .focusable(true);
+        let closer = OverlayCloser::new(backdrop_id.clone(), window);
+        let dismiss = closer.callback();
 
         let mut card = div()
             .id(ElementId::Name(dialog_id.clone().into()))
@@ -170,7 +205,7 @@ impl IntoElement for Modal {
                         .line_height(px(m.title_line_height))
                         .font_weight(gpui::FontWeight(title_weight))
                         .text_color(style.title)
-                        .child(self.title),
+                        .child(self.title.clone()),
                 ),
             )
             .child(
@@ -193,39 +228,40 @@ impl IntoElement for Modal {
             );
         }
 
-        if self.closable {
-            if let Some(on_close) = on_close.clone() {
-                let mut close_btn = div()
-                    .id(ElementId::Name(close_id.clone().into()))
-                    .absolute()
-                    .top(px(m.close_offset))
-                    .right(px(m.close_offset))
-                    .w(px(m.close_size))
-                    .h(px(m.close_size))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(m.close_radius))
-                    .text_size(px(m.close_icon_size))
-                    .line_height(px(m.close_size))
-                    .text_color(style.close)
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(move |s| s.text_color(style.close_hover).bg(style.close_hover_bg))
-                    .active(move |s| s.bg(style.close_active_bg));
-                close_btn = match &close_icon_factory {
-                    Some(f) => {
-                        let grp: SharedString = "modal-close-grp".into();
-                        close_btn.group(grp.clone()).child(f(grp))
-                    }
-                    None => close_btn.child("✕"),
-                };
-                close_btn = a11y::click_void(close_btn, move |window, cx| on_close(window, cx));
-                let close_btn = Semantics::new(Role::Button, "关闭对话框")
-                    .id(close_id)
-                    .focusable(true)
-                    .apply(close_btn);
-                card = card.child(close_btn);
-            }
+        if self.closable && on_close.is_some() {
+            let mut close_btn = div()
+                .id(ElementId::Name(close_id.clone().into()))
+                .absolute()
+                .top(px(m.close_offset))
+                .right(px(m.close_offset))
+                .w(px(m.close_size))
+                .h(px(m.close_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(m.close_radius))
+                .text_size(px(m.close_icon_size))
+                .line_height(px(m.close_size))
+                .text_color(style.close)
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.text_color(style.close_hover).bg(style.close_hover_bg))
+                .active(move |s| s.bg(style.close_active_bg));
+            close_btn = match self.close_icon {
+                Some(icon) => {
+                    let group: SharedString = "modal-close-grp".into();
+                    close_btn.group(group).child(icon)
+                }
+                None => close_btn.child("✕"),
+            };
+            close_btn = a11y::click_void(close_btn, {
+                let dismiss = dismiss.clone();
+                move |window, cx| dismiss(window, cx)
+            });
+            let close_btn = Semantics::new(Role::Button, "关闭对话框")
+                .id(close_id)
+                .focusable(true)
+                .apply(close_btn);
+            card = card.child(close_btn);
         }
         let card = dialog_semantics.apply(card);
         let card = motion::enter(
@@ -246,16 +282,25 @@ impl IntoElement for Modal {
             .justify_center()
             .child(card);
 
-        if self.mask_closable {
-            if let Some(on_close) = on_close {
-                backdrop = backdrop
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| on_close(window, cx));
-            }
+        if self.mask_closable && on_close.is_some() {
+            backdrop = backdrop.on_mouse_down(MouseButton::Left, {
+                let dismiss = dismiss.clone();
+                move |_, window, cx| dismiss(window, cx)
+            });
         }
 
-        motion::enter(backdrop_id, backdrop, |backdrop, progress| {
-            backdrop.opacity(progress)
-        })
+        focus_scope(
+            backdrop_id.clone(),
+            self.title,
+            motion::enter(backdrop_id, backdrop, |backdrop, progress| {
+                backdrop.opacity(progress)
+            }),
+            on_close,
+            self.initial_focus,
+            self.keyboard_closable,
+            window,
+            cx,
+        )
         .into_any_element()
     }
 }

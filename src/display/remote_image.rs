@@ -214,6 +214,21 @@ impl RemoteImageCache {
         self.cached_bytes
     }
 
+    /// 已解码的远程图片快照；未命中、加载中或失败时返回 `None`（不触发加载）。
+    ///
+    /// 供预览等需要像素数据的组件复用缓存，避免重复下载与解码。
+    pub fn cached_image(&self, resource: &Resource) -> Option<Arc<RenderImage>> {
+        if !matches!(resource, Resource::Uri(_)) {
+            return None;
+        }
+        let entry = self.entries.get(&hash(resource))?;
+        let state = entry.state.borrow();
+        match lookup_entry(state.as_ref(), self.config.failure_ttl) {
+            CacheLookup::Ready(Ok(image)) => Some(image),
+            _ => None,
+        }
+    }
+
     /// 清空缓存并取消未完成的加载。
     pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
         let keys: Vec<_> = self.entries.keys().copied().collect();
@@ -559,26 +574,35 @@ async fn fetch_attempt(
         return Err(ImageCacheError::BadStatus { uri, status, body });
     }
 
-    if let Ok(format) = image::guess_format(&body) {
+    decode_image_bytes(&body, &svg_renderer, config.max_cache_bytes)
+}
+
+/// 将图片字节解码为 GPUI 可渲染帧：位图（含 GIF / 动态 WebP）与 SVG 共用
+/// 与远程缓存完全一致的格式、尺寸与字节上限策略。
+pub(crate) fn decode_image_bytes(
+    body: &[u8],
+    svg_renderer: &gpui::SvgRenderer,
+    max_bytes: usize,
+) -> ImageResult {
+    if let Ok(format) = image::guess_format(body) {
         let data = match format {
-            image::ImageFormat::Gif => decode_gif_image(&body, config.max_cache_bytes)?,
-            image::ImageFormat::WebP => decode_webp_image(&body, config.max_cache_bytes)?,
-            _ => decode_static_image(&body, format, config.max_cache_bytes)?,
+            image::ImageFormat::Gif => decode_gif_image(body, max_bytes)?,
+            image::ImageFormat::WebP => decode_webp_image(body, max_bytes)?,
+            _ => decode_static_image(body, format, max_bytes)?,
         };
-        Ok(Arc::new(RenderImage::new(data)))
-    } else {
-        // GPUI's ParsedSvg hides dimensions, so preflight before rasterization.
-        ensure_svg_render_size(&body, config.max_cache_bytes)?;
-        let image = svg_renderer
-            .render_single_frame(&body, 1.0)
-            .map_err(ImageCacheError::from)?;
-        if image_bytes(&image) > config.max_cache_bytes {
-            return Err(ImageCacheError::Asset(
-                format!("decoded image exceeds {} bytes", config.max_cache_bytes).into(),
-            ));
-        }
-        Ok(image)
+        return Ok(Arc::new(RenderImage::new(data)));
     }
+    // GPUI's ParsedSvg hides dimensions, so preflight before rasterization.
+    ensure_svg_render_size(body, max_bytes)?;
+    let image = svg_renderer
+        .render_single_frame(body, 1.0)
+        .map_err(ImageCacheError::from)?;
+    if image_bytes(&image) > max_bytes {
+        return Err(ImageCacheError::Asset(
+            format!("decoded image exceeds {max_bytes} bytes").into(),
+        ));
+    }
+    Ok(image)
 }
 
 fn decode_static_image(

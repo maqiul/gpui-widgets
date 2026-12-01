@@ -32,6 +32,7 @@ pub use controls::*;
 
 /// 文本与键盘输入。
 pub mod input {
+    pub mod async_combobox;
     pub mod autocomplete;
     pub mod hotkey_input;
     pub mod mentions;
@@ -102,6 +103,7 @@ pub mod feedback {
     pub mod alert;
     pub mod drawer;
     pub mod empty;
+    pub(crate) mod focus_scope;
     pub mod modal;
     pub(crate) mod notice_timer;
     pub mod notification;
@@ -133,9 +135,11 @@ pub mod display {
     pub mod badge;
     pub mod carousel;
     pub mod countdown;
+    pub mod data_table;
     pub mod descriptions;
     pub mod diff;
     pub mod image;
+    pub mod image_preview;
     pub mod kbd;
     pub mod link;
     pub mod markdown;
@@ -152,6 +156,7 @@ pub mod display {
     pub mod tree_table;
     pub mod typography;
     pub mod upload;
+    pub mod upload_field;
     pub mod upload_list;
     pub mod watermark;
 }
@@ -200,6 +205,7 @@ pub use accordion::{Accordion, AccordionItem};
 pub use affix::Affix;
 pub use alert::{Alert, AlertVariant};
 pub use anchor::{Anchor, AnchorItem};
+pub use async_combobox::{AsyncCombobox, AsyncComboboxFuture, AsyncComboboxLoader};
 pub use autocomplete::Autocomplete;
 pub use avatar::Avatar;
 pub use badge::{Badge, BadgeSize, BadgeStatus, BadgeVariant, CountBadge};
@@ -227,10 +233,13 @@ pub use date_picker::{Date, DatePicker};
 pub use descriptions::Descriptions;
 pub use diff::{DiffKind, DiffLine, DiffMode, DiffStats, DiffView, diff_lines, diff_stats};
 pub use display::image::ImageView;
+pub use display::image_preview::{ImagePreviewItem, ImagePreviewState};
 pub use display::remote_image::{RemoteImageCache, RemoteImageConfig, remote_image_cache};
-pub use drawer::{Drawer, DrawerPlacement};
+pub use display::upload_field::UploadField;
 pub use drop_zone::DropZone;
 pub use empty::Empty;
+pub use feedback::drawer::{Drawer, DrawerPlacement};
+pub use feedback::focus_scope::OverlayInitialFocus;
 pub use file_picker::FilePicker;
 pub use flex::Flex;
 pub use float_button::FloatButton;
@@ -291,6 +300,11 @@ pub use status_bar::StatusBar;
 pub use stepper::Stepper;
 pub use steps::{StepStatus, Steps, StepsStatus, StepsVariant};
 pub use switch::Switch;
+pub use data_table::{
+    DataColumn, DataColumnAlign, DataRow, DataTable, data_table_duplicate_keys,
+    data_table_key_index, data_table_navigation_target, data_table_selection_after,
+    data_table_toggle_key, data_table_toggle_visible,
+};
 pub use table::{Table, table_filtered_indices, table_fixed_column_ranges, table_resize_column};
 pub use tabs::Tabs;
 pub use tag::{Tag, TagColor};

@@ -2,7 +2,7 @@
 
 # gpui-widgets 控件参考手册
 
-> 本手册逐个说明库内 **103 个已文档化控件 / 106 个条目**，并补充 **8 个公开高级/宿主模块**；每项均给出**定位、创建签名、状态模型、属性、回调（含精确类型）、最小示例、注意事项**。
+> 本手册逐个说明库内 **105 个已文档化控件 / 108 个条目**，并补充 **8 个公开高级/宿主模块**；每项均给出**定位、创建签名、状态模型、属性、回调（含精确类型）、最小示例、注意事项**。
 >
 > 配套文档分工：
 > - [`README.md`](../README.md)：控件分类一览表 + 使用约定（速查）。
@@ -20,7 +20,7 @@
 - [三、布局](#三布局)：Row/Col · Header/Sider/Content/Footer · Space · Splitter · Scrollbar · Flex · Affix · StatusBar
 - [四、导航](#四导航)：Anchor · Breadcrumb · DropdownMenu · MenuBar · NavMenu · Pagination · Steps · Tabs · ContextMenu · FloatButton · CommandPalette
 - [五、数据录入](#五数据录入)：TextInput … FormItem（28 个）
-- [六、数据展示](#六数据展示)：Table … Tour（33 个）
+- [六、数据展示](#六数据展示)：Table … Tour（35 个）
 - [七、反馈](#七反馈)：Alert … Watermark（12 个）
 - [八、辅助与主题](#八辅助与主题)：misc · theme · FpsMeter
 - [九、AI 对话](#九ai-对话)：Welcome · Prompts · Bubble · Sender · Conversations · ThoughtChain
@@ -787,6 +787,35 @@ Stepper::new("qty", self.qty).min(0.).max(99.).step(1.)
 - **能力**：输入过滤候选（大小写不敏感），↑↓ 选择 / 回车确认。
 - **回调**：`on_select(&SharedString)`（3 参，回传选中候选）。
 
+### AsyncCombobox · 异步远程搜索
+
+远程查询下拉框。**Entity**，查询 future 在后台执行，UI 线程只提交结果。
+
+- **创建**：`cx.new(|cx| AsyncCombobox::new(cx, loader))`；loader 接收 `SharedString`，返回 boxed、`Send + 'static` future，结果为 `Result<Vec<SharedString>, SharedString>`。
+- **防抖与取消**：默认 250ms，`debounce(Duration)` 可调，零表示立即查询；新输入、关闭、选中或重试都会丢弃旧 timer / request task 并递增 generation，只有 latest generation 能提交结果。
+- **查询长度**：`min_query_length(usize)` 按 Unicode 字符计数，默认 1；0 允许空查询。
+- **状态**：等待输入 / loading / empty / error / retry；错误时 Enter 或「重试」按钮绕过防抖立即重查。
+- **键盘**：↑↓ 循环高亮、Home / End 跳到首尾并滚入视野、Enter 选中、Esc 关闭、Tab 关闭并继续移动焦点。
+- **读写与回调**：`text(&App)`、`selected()`、`set_text(text, window, cx)`（写入后按当前防抖策略查询）、`retry(cx)`；`on_select(&SharedString)`（3 参）。
+- **取消边界**：取消的是被持有的 Rust future；loader 内部若 `detach` 或自行启动脱离任务，无法保证服务端请求同步终止，generation 仍会阻止旧结果覆盖 UI。
+- **HTTP 策略**：控件不内置网络客户端、超时或自动重试；请在 loader 中使用 GPUI `HttpClient` 的请求 / 响应体 timeout，并按需实现有界重试。当前结果模型是显示即值，不包含稳定 id 或富单元格。
+
+```rust
+let search = cx.new(|cx| {
+    AsyncCombobox::new(cx, move |query| {
+        Box::pin(async move {
+            Ok(vec![format!("{query} result").into()])
+        })
+    })
+    .debounce(Duration::from_millis(250))
+    .min_query_length(2)
+    .on_select(cx.listener(|this, item, _, cx| {
+        this.selected = Some(item.clone());
+        cx.notify();
+    }))
+});
+```
+
 ### Mentions · @ 提及输入
 
 输入 @ 弹候选。**Entity**。
@@ -907,12 +936,13 @@ Switch::new(self.enabled).text("开", "关")
 
 - **创建**：`Slider::new(id, value: f32)`。
 - **属性**：`range(min, max)`；`step(f32)`；`vertical()` 垂直方向；`marks(vec)` 刻度圆点 + 标签。
-- **回调**：`on_change(&f32)`（3 参）。
+- **回调**：`on_change(&f32)`（3 参）持续回传变化；`on_commit(&f32)`（3 参）在鼠标松开时提交拖动途中的最新值，键盘每次调整与无障碍 SetValue / Increment / Decrement 操作也会各提交一次。未挂 `on_commit` 时行为不变。
 - **注意**：同窗口多实例 id 须唯一，否则拖拽 / hover 串扰。
 
 ```rust
 Slider::new("volume", self.volume).range(0., 100.).step(1.)
     .on_change(cx.listener(|this, v, _, cx| { this.volume = *v; cx.notify(); }))
+    .on_commit(cx.listener(|this, v, _, cx| { this.save_volume(*v); }))
 ```
 
 ### Rating · 星级评分
@@ -1001,6 +1031,33 @@ Transfer::new("perm", items)
 - **属性**：`text(t)` / `hint(t)` 文案；`disabled()`。
 - **回调**：`on_click(&mut Window, &mut App)`（**2 参**）。
 - **注意**：**仅点击触发**，文件对话框 / 上传逻辑由调用方实现，不内置原生拖放。
+
+### UploadField · 统一文件入口
+
+点击整块区域打开系统原生文件 / 目录对话框，同时支持操作系统拖放。**受控组件**，**需唯一 id**。
+
+- **创建**：`UploadField::new(id: impl Into<ElementId>)`。
+- **属性**：`title(...)` / `hint(...)`；`accept<I, S>(I)` 扩展名过滤；`height(f32)`；`multiple(bool)`（默认 `true`）；`directories(bool)`（默认 `false`）；`disabled(bool)`。
+- **回调**：`on_accept(Fn(&[PathBuf], &mut Window, &mut App))` 与 `on_reject(Fn(&[PathBuf], &mut Window, &mut App))`，均为 **3 参**。文件对话框异步返回时通过原窗口句柄回传，窗口已关闭则安全丢弃结果。
+- **过滤规则**：扩展名匹配不区分大小写；`directories(true)` 时仅接受目录，文件（包括空扩展名过滤列表下的文件）进入 `on_reject`。`multiple(false)` 时，文件对话框与拖放批次均只接受首个通过过滤的路径，其余进入 `on_reject`。GPUI 原生路径对话框不提供扩展名筛选，因此对话框会列出全部文件，再由 UploadField 在返回后统一过滤。
+- **键盘**：父级语义为 Button；聚焦后 Enter / Space 均可打开对话框，取消或选定后不会重复触发。
+- **取消 / 禁用**：取消文件对话框不触发回调；禁用态既不打开对话框，也不注册拖放处理。
+
+```rust
+use gpui_widgets::UploadField;
+
+UploadField::new("attachment")
+    .title("点击选择或拖拽文件")
+    .accept(["rs", "toml"])
+    .on_accept(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+        this.files.extend(paths.iter().cloned());
+        cx.notify();
+    }))
+    .on_reject(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+        this.rejected = paths.to_vec();
+        cx.notify();
+    }))
+```
 
 ### UploadList · 上传文件列表
 
@@ -1116,6 +1173,51 @@ Table::new("users", vec!["姓名".into(), "电话".into(), "状态".into()], row
 ```
 
 完整的 DataGrid 交互示例见 [`examples/data_grid.rs`](../examples/data_grid.rs)。
+
+### DataTable · 稳定行键数据表格
+
+以业务 key 标识行的数据表格，并把单元格渲染交给列闭包。**受控组件**，**需唯一 id**。与 `Table` 并存：`Table` 以行下标为准（适合分页 / 展开 / 编辑等全功能场景），`DataTable` 以 key 为准（适合频繁排序 / 过滤且需要富单元格的场景）。
+
+- **创建**：
+  - `DataRow::new(key, cells)`：`key` 同表内唯一，`cells` 为文本列内容；`key()` / `text(col)` / `cells()` 读取。
+  - `DataColumn::new(title)`：`width(px)` 固定列宽（未设置列平分剩余空间）、`align(DataColumnAlign::{Left, Center, Right})`、`sortable(true)`、`render(fn(&DataRow, usize, &mut Window, &mut App) -> AnyElement)` 富单元格。
+  - `DataTable::new(id, columns, rows)`。
+- **属性**：`striped(bool)` 斑马纹、`bordered()` 全边框、`show_header(bool)` 表头显隐、`empty(text)` 空态文案。
+- **选中与排序（受控）**：
+  - `selected(Option<SharedString>)` + `on_row_click(&SharedString)`：整行点击回调。
+  - `selectable(true)` + `selected_keys(Vec<SharedString>)` + `on_selected_keys(&Vec<SharedString>)`：勾选列多选；Ctrl 切换、Shift 连选，表头全选只作用当前可见行。
+  - `sort(Option<(col, desc)>)` + `on_sort(&(usize, bool))`：表头箭头与回调状态；行排序由调用方完成。
+- **键盘**：表格聚焦后 ↑ / ↓ / Home / End 在**当前可见顺序**移动，并把选中同步为目标行。
+- **注意**：
+  - 行 key 重复会 `debug_assert` 报错，可用 `data_table_duplicate_keys()` 预检。
+  - 行高统一（沿用 Table 主题高度），`render()` 内容需自行控制高度与溢出。
+  - 单元格内交互元素需 `cx.stop_propagation()`，否则点击会同时触发行点击。
+  - 过滤 / 排序后隐藏行的选中 key 原样保留，重新可见时自动恢复勾选。
+
+```rust
+DataTable::new(
+    "team",
+    vec![
+        DataColumn::new("成员").width(px(200.)).sortable(true).render(|row, _, _, _| {
+            div().flex().items_center().gap_2()
+                .child(Avatar::new(row.text(0)).size(px(24.)))
+                .child(row.text(0).to_string())
+                .into_any_element()
+        }),
+        DataColumn::new("城市").sortable(true),
+        DataColumn::new("状态").width(px(90.)).render(|row, _, _, _| {
+            Badge::new(row.text(2)).success().into_any_element()
+        }),
+    ],
+    vec![DataRow::new("u-1", ["张三", "上海", "在职"])],
+)
+.striped(true)
+.selectable(true)
+.selected_keys(self.checked.clone())
+.on_selected_keys(cx.listener(|this, keys, _, cx| { this.checked = keys.clone(); cx.notify(); }))
+.sort(self.sort)
+.on_sort(cx.listener(|this, sort, _, cx| { this.sort = Some(*sort); cx.notify(); }))
+```
 
 ### Tree · 树形控件
 
@@ -1414,6 +1516,37 @@ remote_image_cache(cache.clone()).child(
 )
 ```
 
+### ImagePreview · 图片预览
+
+全屏图片预览浮层：多图浏览、等比缩放、拖动平移与 90° 旋转。**有状态 `Entity`**，与 `Markdown::on_image` 配合即可点击文中图片放大查看。
+
+- **定位**：宿主在根视图最后渲染 `ImagePreviewState` 实体（根需 `.relative()`，与 Modal 相同的覆盖约定），通过 `open()` 打开；浮层须渲染在滚动容器之外。
+- **创建**：`cx.new(|cx| ImagePreviewState::new(cx))`；`set_id(id)` 区分同窗多个预览；`set_remote_cache(cache)` 后远程 URL 复用 `RemoteImageCache` 的解码结果，旋转不再重复下载。
+- **打开 / 浏览**：`open(Vec<ImagePreviewItem>, start, cx)`（`start` 越界钳到末页）；`ImagePreviewItem::from_src(src)` 按地址分流（`http(s)://` 与 `data:` 走 URL，其余按本地文件路径），也可用 `from_file` / `from_render` 明确来源，`alt()` 设置标题与无障碍名称；`next()` / `previous()` / `first()` / `last()`；`close(window, cx)`。
+- **缩放 / 旋转**：`zoom_in()` / `zoom_out()`（1.0~4.0，1.25 步进）/ `reset_zoom()`；`rotate_cw()` / `rotate_ccw()` 在后台按 90° 重排像素缓冲并缓存结果，忙碌时标题栏显示「旋转中…」。
+- **键盘**：← → 浏览、Home / End 首尾、+ − 缩放、0 复位、R 顺时针 / Shift+R 逆时针、Esc 关闭（经浮层焦点栈，关闭后恢复打开前焦点）。
+- **布局**：视口尺寸在绘制前实测，等比缩放与平移由纯函数计算后绝对定位——不依赖容器百分比布局；缩放后拖动平移带对称边界钳制，不会拖出黑边空隙。
+- **无障碍**：根节点为名为「图片预览」的焦点作用域（`<key>-focus-scope`），工具按钮与翻页按钮均有名称与稳定 id。
+
+```rust
+use gpui_widgets::{ImagePreviewItem, ImagePreviewState, Markdown};
+
+let preview = cx.new(|cx| ImagePreviewState::new(cx));
+let preview_for_markdown = preview.clone();
+let markup = Markdown::new(text).on_image(move |src, alt, _, cx| {
+    let item = ImagePreviewItem::from_src(src).alt(alt);
+    preview_for_markdown.update(cx, |preview, cx| preview.open(vec![item], 0, cx));
+});
+
+div()
+    .relative()
+    .size_full()
+    .child(scroll_body)
+    .child(preview)
+```
+
+- **注意事项**：远程图片若未经 `remote_image_cache(...)`，回退到 GPUI 原生加载；本地 / 内嵌 / SVG 在打开后由库内后台解码，解码完成前显示加载占位。多图预览的翻页按钮与计数器可帮助确认当前位置。
+
 ### VideoPlayer · 视频播放器
 
 **仅 Windows**。**Entity**。
@@ -1635,9 +1768,11 @@ Alert::new("操作成功").success().description("数据已保存。")
 遮罩 + 居中卡片。**受控组件**。
 
 - **创建**：`Modal::new(title)`。
-- **属性**：`width(px)` 卡片宽度；`closable()` ✕ 关闭；`mask_closable()` 点遮罩关闭；`footer(el)` 操作区；`open(bool)` 显隐受控。
+- **属性**：`width(px)` 卡片宽度；`closable()` ✕ 关闭；`mask_closable()` 点遮罩关闭；`keyboard_closable()` Esc 关闭（默认 true）；`initial_focus(OverlayInitialFocus)` 初始焦点；`footer(el)` 操作区。
+- **初始焦点**：`OverlayInitialFocus::First`（默认）、`Last` 或 `Handle(FocusHandle)`；固定句柄不在当前浮层内时回退到 scope。
+- **焦点治理**：打开后焦点进入浮层，Tab / Shift+Tab 在浮层内循环；Esc 与遮罩 / ✕ 只关闭最上层浮层，关闭后恢复打开前焦点。
 - **回调**：`on_close(&mut Window, &mut App)`（**2 参**）。
-- **注意**：**须在滚动容器之外渲染**（放根视图最后一个子元素）。
+- **注意**：**须在滚动容器之外渲染**（放根视图最后一个子元素），根视图需 `.relative()`；显隐由宿主按条件渲染控制。
 
 ```rust
 let entity = cx.entity();
@@ -1657,9 +1792,10 @@ if self.modal_open {
 遮罩 + 侧滑面板。**受控组件**。
 
 - **创建**：`Drawer::new(title)`。
-- **属性**：`placement(DrawerPlacement)` 左 / 右（默认右）；`width(px)`；`footer(el)`；`closable()` / `mask_closable()`；`open(bool)`。
+- **属性**：`placement(DrawerPlacement)` 左 / 右（默认右）；`width(px)`；`footer(el)`；`closable()` / `mask_closable()`；`keyboard_closable()` Esc 关闭（默认 true）；`initial_focus(OverlayInitialFocus)` 初始焦点。
+- **焦点治理**：与 Modal 共享浮层栈，Tab / Shift+Tab 不回逃到背景；只关闭栈顶浮层，并在关闭后恢复焦点。
 - **回调**：`on_close(&mut Window, &mut App)`（**2 参**）。
-- **注意**：**须在滚动容器之外渲染**。
+- **注意**：**须在滚动容器之外渲染**，根视图需 `.relative()`；显隐由宿主按条件渲染控制。
 
 ### ToastStack · 轻提示堆栈
 
@@ -1907,7 +2043,7 @@ meter.update(cx, |m, cx| m.stop(cx));
 
 ## 十、高级与宿主模块
 
-这 8 个模块均已通过 `src/lib.rs` 的 `pub mod` / `pub use` 公开；单独收录，**不计入上面的 103 个已文档化控件 / 106 个条目，也不合并写成 107**。
+这 8 个模块均已通过 `src/lib.rs` 的 `pub mod` / `pub use` 公开；单独收录，**不计入上面的 105 个已文档化控件 / 108 个条目，也不合并写成 109**。
 
 ### HotkeyInput · 快捷键录入
 
@@ -1992,19 +2128,20 @@ MarkdownEditor::new(self.markdown.clone())
 - **状态模型**：无状态 `RenderOnce`；源文本与配置由宿主每帧重建传入，不持有受控值。
 - **创建**：`Markdown::new(source: impl Into<SharedString>) -> Self`。
 - **属性**：`compact()` 使用紧凑聊天气泡度量；`text_size(f32)` 覆盖正文并同比缩放标题 / 代码；`code_action(CodeAction)` 可重复调用，为每个围栏代码块追加动作；`code_copy_labels(copy, copied)` 覆盖复制按钮两级文案。
-- **回调**：`on_link(Fn(&str, &mut Window, &mut App))` 回传 URL；`CodeAction::new(label, Fn(&str, &mut Window, &mut App))` 的回调回传代码块文本。
+- **回调**：`on_link(Fn(&str, &mut Window, &mut App))` 回传 URL；`on_image(Fn(&str, &str, &mut Window, &mut App))` 回传图片地址与替代文本（通常交给 `ImagePreviewState::open`）；`CodeAction::new(label, Fn(&str, &mut Window, &mut App))` 的回调回传代码块文本。
 - **最小示例**：
 
 ```rust
 use gpui_widgets::{CodeAction, Markdown};
 
-Markdown::new("# Result\n\n**Done** — [docs](https://example.com)\n\n```rust\nfn main() {}\n```")
+Markdown::new("# Result\n\n**Done** — [docs](https://example.com)\n\n![photo](d:/assets/photo.png)\n\n```rust\nfn main() {}\n```")
     .on_link(|url, _, _| println!("open: {url}"))
+    .on_image(|src, alt, _, _| println!("image: {alt} {src}"))
     .code_action(CodeAction::new("Insert", |code, _, _| println!("{code}")))
 ```
 
-- **支持范围**：1~6 级标题、段落、有序 / 无序嵌套列表、任务列表、引用、分隔线、表格列对齐、反引号 / 波浪线围栏代码块，以及粗体 / 斜体 / 删除线 / 行内代码 / 链接 / 裸 URL 自动链接。
-- **注意事项**：手写零依赖解析器只覆盖上述子集，不支持图片渲染（`![alt](url)` 只产生可点击的 alt 文本）、原始 HTML、脚注等完整 GFM 语法，其它未支持内容按文本降级；任务列表勾选框仅展示，不提供勾选回调。`compact()` / `text_size()` / `code_copy_labels()` 适合宿主语言与窄面板适配。
+- **支持范围**：1~6 级标题、段落、有序 / 无序嵌套列表、任务列表、引用、分隔线、表格列对齐、反引号 / 波浪线围栏代码块、图片（`![alt](url "标题")`，经 `ImageView` 渲染，标题作为图注），以及粗体 / 斜体 / 删除线 / 行内代码 / 链接 / 裸 URL 自动链接。
+- **注意事项**：手写零依赖解析器只覆盖上述子集，不支持原始 HTML、脚注等完整 GFM 语法，其它未支持内容按文本降级；段落内图片独占一行展示，设置 `on_image` 后图片可点击，未设置时只展示；任务列表勾选框仅展示，不提供勾选回调。`compact()` / `text_size()` / `code_copy_labels()` 适合宿主语言与窄面板适配。
 
 ### TransferManager · 传输任务管理器
 
@@ -2134,7 +2271,7 @@ let bar = cx.new(|cx| CommandBar::new(cx)
 - **定位**：接收操作系统拖入的文件 / 文件夹，按扩展名分成接受与拒绝两组。
 - **状态模型**：无状态 `RenderOnce`；过滤规则与回调随每次 render 传入，不保存文件或上传进度。
 - **创建**：`DropZone::new(id: impl Into<ElementId>) -> Self`。
-- **属性**：`icon(...)` / `title(...)` / `hint(...)`；`accept<I, S>(I) where I: IntoIterator<Item = S>, S: Into<SharedString>`；`height(f32)`（默认 132）；`disabled(bool)`。扩展名不带点，空列表表示全部接受，匹配不区分大小写。
+- **属性**：`icon(...)` / `title(...)` / `hint(...)`；`accept<I, S>(I) where I: IntoIterator<Item = S>, S: Into<SharedString>`；`accept_directories(bool)`（默认 `false`，开启后仅接受目录）；`multiple(bool)`（默认 `true`，关闭时仅接受首个通过过滤的路径）；`height(f32)`（默认 132）；`disabled(bool)`。扩展名不带点；文件模式下空列表表示全部接受，匹配不区分大小写。
 - **辅助函数**：`is_accepted(&Path, &[SharedString]) -> bool`。
 - **回调**：`on_drop(Fn(&[PathBuf], &mut Window, &mut App))` 与 `on_reject(Fn(&[PathBuf], &mut Window, &mut App))`，分别接收通过 / 拒绝的路径切片。
 - **最小示例**：
@@ -2149,7 +2286,7 @@ DropZone::new("source-drop")
     .on_reject(|paths, _, _| { /* show rejected paths */ })
 ```
 
-- **注意事项**：仅处理 GPUI 从平台 `FileDropEvent` 转换出的 `ExternalPaths`，不自行读取文件。一次拖放会按扩展名 `partition`，混合批次可同时触发两个回调。`can_drop` 要求至少一个路径被接受，因此**全部被拒绝的批次不会触发 `on_reject`**。禁用态不注册拖放处理；同窗多个区域必须使用唯一 id。
+- **注意事项**：仅处理 GPUI 从平台 `FileDropEvent` 转换出的 `ExternalPaths`，不自行读取文件。一次拖放会按扩展名 `partition`，混合批次可同时触发两个回调；全部被接受的批次只触发 `on_drop`，全部被拒绝的批次只触发 `on_reject`，且仍可进入拖放高亮与落点反馈。禁用态不注册拖放处理；同窗多个区域必须使用唯一 id。
 
 ### TitleBar · 自绘标题栏
 
@@ -2208,6 +2345,7 @@ TitleBar::new("My App")
 | Stepper | `on_change` | `&f32` | 3 |
 | TagInput | `on_change` | `&Vec<SharedString>` | 3 |
 | Autocomplete | `on_select` | `&SharedString` | 3 |
+| AsyncCombobox | `on_select` | `&SharedString` | 3 |
 | Mentions | `on_change` / `on_select` | `&str` / `&SharedString` | 3 |
 | Select | `on_select` / `on_open_change` | `&usize` / `&bool` | 3 |
 | Select | `on_clear` | — | 2 |
@@ -2227,6 +2365,7 @@ TitleBar::new("My App")
 | ColorPicker | `on_change` / `on_open_change` | `&Rgba` / `&bool` | 3 |
 | Transfer | `on_change` / `on_select` | `&Vec<SharedString>` | 3 |
 | Upload | `on_click` | — | 2 |
+| UploadField | `on_accept` / `on_reject` | `&[PathBuf]` | 3 |
 | UploadList | `on_remove` | `&usize` | 3 |
 | FilePicker | `on_pick` | `&Vec<PathBuf>`（无 Window） | 特 |
 | Table | `on_row_click` / `on_page_change` / `on_expand` | `&usize` | 3 |
@@ -2289,6 +2428,7 @@ TitleBar::new("My App")
 | OtpInput | `OtpInput::new(cx, length)` | `value()` / `set_value(s, cx)` / `clear(cx)` / `is_complete()` |
 | SearchInput | `SearchInput::new(cx)` | 同 TextInput |
 | Autocomplete | `Autocomplete::new(cx, items)` | 同 TextInput |
+| AsyncCombobox | `AsyncCombobox::new(cx, loader)` | `text(cx)` / `selected()` / `set_text(s, window, cx)` / `retry(cx)` |
 | Mentions | `Mentions::new(cx)` | 同 TextInput |
 | NumberInput | `NumberInput::new(cx)` | `value()` / `set_value()` |
 | TagInput | `TagInput::new(cx)` | `tags()` |
@@ -2303,6 +2443,7 @@ TitleBar::new("My App")
 | Terminal | `Terminal::new(cx)` | `write` / `resize` / 搜索 / 选区 / 滚动 / 缓冲读取 |
 | CommandBar | `CommandBar::new(cx)` | `text` / `set_text` / 历史 / 片段 / `submit` |
 | CodeEditor（工厂，返回 TextArea） | `cx.new(\|cx\| CodeEditor::new(cx, language))` | 实体类型为 `Entity<TextArea>`；`CodeEditor::set_language` 与 TextArea API |
+| ImagePreview | `cx.new(\|cx\| ImagePreviewState::new(cx))` | `open(items, start, cx)` / `next` / `previous` / `first` / `last` / `close(window, cx)` |
 
 > `Markdown` / `TransferManager` / `DropZone` / `TitleBar` 是 `RenderOnce`；`CodeEditor` 本身不是 Entity，只有它返回的 `TextArea` 需要实体化。
 
@@ -2310,7 +2451,7 @@ TitleBar::new("My App")
 
 同一窗口内多实例 id 必须唯一（hover / 拖拽 / keyed-state 按 `ElementId` 判定）：
 
-`Slider` `Splitter` `Scrollbar` `Affix` `StatusBar` `Toolbar` `Select` `MultiSelect` `Cascader` `TreeSelect` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `UploadList` `Table` `TreeTable` `Tree` `Calendar` `Carousel` `Accordion` `Popover` `Popconfirm` `ContextMenu` `DropdownMenu` `MenuBar` `NavMenu` `Pagination` `FloatButton` `Rating` `Stepper` `OtpInput` `NotificationCenter` `HotkeyInput` `TransferManager` `Terminal` `CommandBar` `DropZone` `TitleBar`
+`Slider` `Splitter` `Scrollbar` `Affix` `StatusBar` `Toolbar` `Select` `MultiSelect` `Cascader` `TreeSelect` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `UploadList` `Table` `DataTable` `TreeTable` `Tree` `Calendar` `Carousel` `Accordion` `Popover` `Popconfirm` `ContextMenu` `DropdownMenu` `MenuBar` `NavMenu` `Pagination` `FloatButton` `Rating` `Stepper` `OtpInput` `NotificationCenter` `HotkeyInput` `TransferManager` `Terminal` `CommandBar` `DropZone` `TitleBar` `ImagePreview`
 
 > `Upload::new()` 默认 id 为 `"upload-area"`，多个 Upload 实例须用 `.id(…)` 区分，否则 hover 串扰。
 
@@ -2329,7 +2470,7 @@ A：它们是 **2 参族**（无事件参），改用 `cx.entity()` 句柄 + `en
 A：id 重复了。同窗口每个实例用唯一 id（列表里用下标 / 业务 key 拼）。
 
 **Q：Modal / Drawer 被滚动容器裁切 / 位置错乱？**
-A：必须渲染在**滚动容器之外**（根视图最后一个子元素）。ToastStack / ToastHost / NotificationStack / NotificationHost / NotificationCenter / Tour / CommandPalette 同理。
+A：必须渲染在**滚动容器之外**（根视图最后一个子元素）。ToastStack / ToastHost / NotificationStack / NotificationHost / NotificationCenter / Tour / CommandPalette / ImagePreview 同理。
 
 **Q：Scrollbar 滑块不动 / 滚轮不联动？**
 A：`ScrollHandle` 没跨帧持久，或滚动容器没接 `.track_scroll(&handle)`。二者必须共享同一 handle（放视图字段或 `window.use_keyed_state`）。

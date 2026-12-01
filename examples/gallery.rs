@@ -3,6 +3,8 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
@@ -21,6 +23,7 @@ use gpui_widgets::{
     Alert,
     Anchor,
     AnchorItem,
+    AsyncCombobox,
     Autocomplete,
     Avatar,
     Badge,
@@ -51,6 +54,10 @@ use gpui_widgets::{
     Conversations,
     CountBadge,
     Countdown,
+    DataColumn,
+    DataColumnAlign,
+    DataRow,
+    DataTable,
     Date,
     DatePicker,
     DateRangePicker,
@@ -74,6 +81,8 @@ use gpui_widgets::{
     Heatmap,
     HotkeyInput,
     ImageView,
+    ImagePreviewItem,
+    ImagePreviewState,
     Kbd,
     LineChart,
     Link,
@@ -163,6 +172,7 @@ use gpui_widgets::{
     TreeSelect,
     Trend,
     Upload,
+    UploadField,
     UploadFile,
     UploadList,
     UploadStatus,
@@ -343,6 +353,21 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
+/// DataTable 演示数据：列顺序 姓名 / 城市 / 状态 / 月度进度
+fn demo_data_rows() -> Vec<DataRow> {
+    [
+        ("u-1", "张三", "上海", "在职", "72"),
+        ("u-2", "李四", "北京", "在职", "45"),
+        ("u-3", "王五", "深圳", "休假", "88"),
+        ("u-4", "赵六", "杭州", "在职", "31"),
+        ("u-5", "孙七", "成都", "离职", "96"),
+        ("u-6", "周八", "南京", "在职", "60"),
+    ]
+    .into_iter()
+    .map(|(key, name, city, status, progress)| DataRow::new(key, [name, city, status, progress]))
+    .collect()
+}
+
 /// 代码编辑器演示：各语言的示例源码
 fn demo_source(lang: CodeLanguage) -> &'static str {
     match lang {
@@ -471,6 +496,8 @@ struct Gallery {
     notifications: bool,
     plan: usize,
     volume: f32,
+    volume_commit: Option<f32>,
+    volume_commits: usize,
     name_input: Entity<TextInput>,
     sample_name_input: Entity<TextInput>,
     tab_ix: usize,
@@ -490,6 +517,10 @@ struct Gallery {
     table_checked: Vec<usize>,
     table_page: usize,
     table_expanded: Vec<usize>,
+    data_table_sort: Option<(usize, bool)>,
+    data_table_active: Option<gpui::SharedString>,
+    data_table_checked: Vec<gpui::SharedString>,
+    data_table_only_active: bool,
     range_sel: Vec<usize>,
     close_tabs: Vec<gpui::SharedString>,
     close_tab_ix: usize,
@@ -536,6 +567,8 @@ struct Gallery {
     number: Entity<NumberInput>,
     tag_input: Entity<TagInput>,
     autocomplete: Entity<Autocomplete>,
+    async_combobox: Entity<AsyncCombobox>,
+    async_pick: String,
     text_area: Entity<TextArea>,
     palette: Entity<CommandPalette>,
     split_ratio: f32,
@@ -584,6 +617,7 @@ struct Gallery {
     countdown: Entity<Countdown>,
     #[cfg(windows)]
     video: Entity<VideoPlayer>,
+    image_preview: Entity<ImagePreviewState>,
     // AI 对话组件演示
     ai_sender: Entity<Sender>,
     ai_messages: Vec<(bool, String)>,
@@ -646,6 +680,10 @@ impl Gallery {
         self.table_checked.clear();
         self.table_page = 1;
         self.table_expanded.clear();
+        self.data_table_sort = None;
+        self.data_table_active = None;
+        self.data_table_checked.clear();
+        self.data_table_only_active = false;
         self.range_sel.clear();
         self.close_tabs = vec!["文件 1".into(), "文件 2".into(), "文件 3".into()];
         self.close_tab_ix = 0;
@@ -744,6 +782,10 @@ impl Gallery {
         self.text_area
             .update(cx, |input, cx| input.set_text("", window, cx));
         self.palette.update(cx, |palette, cx| palette.close(cx));
+        if self.image_preview.read(cx).is_open() {
+            self.image_preview
+                .update(cx, |preview, cx| preview.close(window, cx));
+        }
         // TagInput 无程序化清空接口，重建实体恢复初始标签
         let entity = cx.entity();
         self.tag_input = cx.new(|cx| {
@@ -1241,6 +1283,11 @@ impl Gallery {
                                 .on_change(cx.listener(|this, value, _, cx| {
                                     this.volume = *value;
                                     cx.notify();
+                                }))
+                                .on_commit(cx.listener(|this, value, _, cx| {
+                                    this.volume_commit = Some(*value);
+                                    this.volume_commits += 1;
+                                    cx.notify();
                                 })),
                         ),
                     )
@@ -1253,7 +1300,13 @@ impl Gallery {
                     ),
             )
             .child(ProgressBar::new(self.volume / 100.))
-            .child(caption("拖动滑杆，进度条实时联动"))
+            .child(caption(match self.volume_commit {
+                Some(value) => format!(
+                    "拖动滑杆，进度条实时联动；on_commit 最近提交 {value:.0}，共 {} 次",
+                    self.volume_commits
+                ),
+                None => "拖动滑杆，进度条实时联动；松开后触发 on_commit".to_string(),
+            }))
             .child(Divider::new())
             .child(
                 field_row("刻度").child(
@@ -1814,6 +1867,101 @@ impl Gallery {
                 "表：点表头排序；勾选多选（仅当前页）；▸ 展开详情；底部分页。树：勾选父子联动，拖节点到另一节点上移动",
             ))
             .child(Divider::new())
+            .child(caption(
+                "DataTable：行用稳定 key 标识，排序或过滤后选中项不串行；每列可放富单元格（头像、状态徽标、进度条）",
+            ))
+            .child(
+                div().flex().flex_col().gap_2().w_full()
+                    .child(
+                        div().flex().items_center().gap_3()
+                            .child(
+                                Checkbox::new("只看在职", self.data_table_only_active)
+                                    .on_change(cx.listener(|this, checked, _, cx| {
+                                        this.data_table_only_active = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::text_muted())
+                                    .child(format!("已选 {} 行", self.data_table_checked.len())),
+                            ),
+                    )
+                    .child(
+                        DataTable::new(
+                            "team",
+                            vec![
+                                DataColumn::new("成员")
+                                    .width(px(200.))
+                                    .sortable(true)
+                                    .render(|row, _, _, _| {
+                                        div().flex().items_center().gap_2()
+                                            .child(Avatar::new(row.text(0)).size(px(24.)))
+                                            .child(div().text_sm().child(row.text(0).to_string()))
+                                            .into_any_element()
+                                    }),
+                                DataColumn::new("城市").sortable(true),
+                                DataColumn::new("状态")
+                                    .width(px(90.))
+                                    .align(DataColumnAlign::Center)
+                                    .sortable(true)
+                                    .render(|row, _, _, _| {
+                                        let id = format!("team-status-{}", row.key());
+                                        let badge = match row.text(2) {
+                                            "在职" => Badge::new("在职").success().id(id),
+                                            "休假" => Badge::new("休假").warning().id(id),
+                                            _ => Badge::new("离职").danger().id(id),
+                                        };
+                                        div().child(badge).into_any_element()
+                                    }),
+                                DataColumn::new("月度进度")
+                                    .width(px(180.))
+                                    .align(DataColumnAlign::Right)
+                                    .render(|row, _, _, _| {
+                                        let value = row.text(3).parse::<f32>().unwrap_or(0.);
+                                        div()
+                                            .w(px(140.))
+                                            .child(ProgressBar::new(value / 100.).id(row.key().to_string()))
+                                            .into_any_element()
+                                    }),
+                            ],
+                            {
+                                let mut rows = demo_data_rows();
+                                if self.data_table_only_active {
+                                    rows.retain(|row| row.text(2) == "在职");
+                                }
+                                if let Some((column, descending)) = self.data_table_sort {
+                                    rows.sort_by(|a, b| {
+                                        let ord = a.text(column).cmp(b.text(column));
+                                        if descending { ord.reverse() } else { ord }
+                                    });
+                                }
+                                rows
+                            },
+                        )
+                        .striped(true)
+                        .bordered()
+                        .sort(self.data_table_sort)
+                        .on_sort(cx.listener(|this, sort: &(usize, bool), _, cx| {
+                            this.data_table_sort = Some(*sort);
+                            cx.notify();
+                        }))
+                        .selectable(true)
+                        .selected_keys(self.data_table_checked.clone())
+                        .on_selected_keys(cx.listener(
+                            |this, keys: &Vec<gpui::SharedString>, _, cx| {
+                                this.data_table_checked = keys.clone();
+                                cx.notify();
+                            },
+                        ))
+                        .empty("没有在职成员"),
+                    ),
+            )
+            .child(caption(
+                "点行选中：Ctrl 多选、Shift 连选，聚焦后 ↑↓ / Home / End 键盘导航；点表头排序；过滤后隐藏行的选中状态仍按 key 保留",
+            ))
+            .child(Divider::new())
             .child(caption("固定左列：首列固定，其余列横向滚动（统一行高，不支持展开行）"))
             .child(
                 div().w(px(560.)).child(
@@ -2242,6 +2390,15 @@ impl Gallery {
             } else {
                 format!("已选择：{}", self.auto_pick)
             }))
+            .child(field_row("远程搜索").child(div().flex_1().child(self.async_combobox.clone())))
+            .child(caption(format!(
+                "{} · 输入 none 看空态、error 看失败与重试；连续输入会取消旧查询",
+                if self.async_pick.is_empty() {
+                    "250ms 防抖 / latest-wins".to_string()
+                } else {
+                    format!("已选择：{}", self.async_pick)
+                }
+            )))
     }
 
     fn textarea_section(&self, cx: &mut Context<Self>) -> Div {
@@ -2484,7 +2641,7 @@ impl Gallery {
             .child(format!("已接收 {} 个文件", self.drop_files.len()));
         if self.drop_rejected > 0 {
             summary = summary.child(div().text_xs().text_color(theme::danger()).child(format!(
-                "最近一次拖入有 {} 个文件因扩展名不符被拒绝",
+                "最近一次拖入有 {} 个路径未通过过滤规则被拒绝",
                 self.drop_rejected
             )));
         }
@@ -2525,11 +2682,51 @@ impl Gallery {
                         .hint("disabled(true) 时不响应外部拖放")
                         .height(84.)
                         .disabled(true),
+                )
+                .child(
+                    UploadField::new("upload-field-demo")
+                        .title("点击选择或拖拽文件")
+                        .hint("系统对话框与 OS 拖放共用过滤规则")
+                        .accept(["rs", "toml", "md"])
+                        .on_accept(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+                            this.drop_rejected = 0;
+                            for path in paths {
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| path.display().to_string());
+                                let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                                this.drop_files.push((name, size));
+                            }
+                            cx.notify();
+                        }))
+                        .on_reject(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+                            this.drop_rejected = paths.len();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    UploadField::new("upload-field-directory")
+                        .title("选择目录")
+                        .hint("directories(true)，仅接收目录，文件将被拒绝")
+                        .directories(true)
+                        .height(120.)
+                        .on_accept(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+                            this.drop_rejected = 0;
+                            for path in paths {
+                                this.drop_files.push((path.display().to_string(), 0));
+                            }
+                            cx.notify();
+                        }))
+                        .on_reject(cx.listener(|this, paths: &[std::path::PathBuf], _, cx| {
+                            this.drop_rejected = paths.len();
+                            cx.notify();
+                        })),
                 ))
             .child(summary)
             .child(list)
             .child(caption(
-                "提示：拖拽悬停高亮由 drag_over 完成；能否落点由 can_drop 谓词（扩展名）决定，被拒绝的文件不会进入列表",
+                "提示：拖拽悬停高亮由 drag_over 完成；ExternalPaths 均可落点，松手后再按扩展名分区，接受文件进入列表，拒绝文件触发 on_reject",
             ))
     }
 
@@ -3551,11 +3748,51 @@ impl Gallery {
     }
 
     fn misc_plus_section(&self, cx: &mut Context<Self>) -> Div {
+        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/assets/");
+        let sample_png = format!("{assets}sample.png");
+        let sample_svg = format!("{assets}sample.svg");
+        let markdown_preview = self.image_preview.clone();
+        let open_preview = self.image_preview.clone();
+        let preview_png = sample_png.clone();
+        let preview_svg = sample_svg.clone();
         card()
             .child(section_title("Markdown 渲染"))
-            .child(Markdown::new(
-                "## 常用语法\n\n支持 **粗体**、*斜体*、~~删除线~~、`行内代码` 与 [链接](https://gpui.rs)，裸链接 https://gpui.rs 自动识别。\n\n- 无序列表\n  - 嵌套项\n- 第二项\n\n1. 有序列表\n2. 第二项\n\n- [x] 已完成任务\n- [ ] 待办任务\n\n> 引用块文本\n\n```rust\nlet answer = 42;\n```\n\n| 左对齐 | 居中 | 右对齐 |\n| :-- | :-: | --: |\n| answer | 42 | 3.14 |",
-            ))
+            .child(
+                Markdown::new(format!(
+                    "## 常用语法\n\n支持 **粗体**、*斜体*、~~删除线~~、`行内代码` 与 [链接](https://gpui.rs)，裸链接 https://gpui.rs 自动识别。\n\n- 无序列表\n  - 嵌套项\n- 第二项\n\n1. 有序列表\n2. 第二项\n\n- [x] 已完成任务\n- [ ] 待办任务\n\n> 引用块文本\n\n```rust\nlet answer = 42;\n```\n\n| 左对齐 | 居中 | 右对齐 |\n| :-- | :-: | --: |\n| answer | 42 | 3.14 |\n\n## 图片\n\n![示例 PNG]({sample_png} \"本地 PNG 图片\")\n\n![示例 SVG]({sample_svg} \"矢量图\")"
+                ))
+                .on_image(move |src, alt, _, cx| {
+                    let item = ImagePreviewItem::from_src(src).alt(alt);
+                    markdown_preview.update(cx, |preview, cx| preview.open(vec![item], 0, cx));
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(Button::new("打开图片预览").primary().small().on_click(
+                        move |_, _, cx| {
+                            open_preview.update(cx, |preview, cx| {
+                                preview.open(
+                                    vec![
+                                        ImagePreviewItem::from_file(&preview_png).alt("示例 PNG"),
+                                        ImagePreviewItem::from_file(&preview_svg).alt("示例 SVG"),
+                                        ImagePreviewItem::from_file(&preview_png)
+                                            .alt("示例 PNG（第二份）"),
+                                    ],
+                                    0,
+                                    cx,
+                                );
+                            });
+                        },
+                    ))
+                    .child(caption(
+                        "点击 Markdown 图片直接预览 · ← → 浏览 · + − 缩放 · R 旋转 · 拖动平移 · Esc 关闭",
+                    )),
+            )
             .child(section_title("代码块 CodeBlock / 键帽 Kbd / 链接 Link"))
             .child(
                 CodeBlock::new("fn main() {\n    println!(\"Hello, GPUI!\");\n}")
@@ -4410,6 +4647,9 @@ impl Render for Gallery {
         // 命令面板同样渲染在滚动容器之外，内部 deferred 置顶
         root = root.child(self.palette.clone());
 
+        // 图片预览浮层：覆盖导航、内容与其它浮层
+        root = root.child(self.image_preview.clone());
+
         // 通知堆栈与漫游引导同样置顶绘制
         if !self.notifs.is_empty() {
             root = root.child(
@@ -4553,6 +4793,8 @@ fn main() {
                     notifications: true,
                     plan: 0,
                     volume: 30.,
+                    volume_commit: None,
+                    volume_commits: 0,
                     name_input: cx.new(|cx| TextInput::new(cx).placeholder("请输入姓名")),
             sample_name_input: cx.new(|cx| TextInput::new(cx).placeholder("请输入姓名")),
                     tab_ix: 0,
@@ -4572,6 +4814,10 @@ fn main() {
                     table_checked: Vec::new(),
                     table_page: 1,
                     table_expanded: Vec::new(),
+                    data_table_sort: None,
+                    data_table_active: None,
+                    data_table_checked: Vec::new(),
+                    data_table_only_active: false,
                     range_sel: Vec::new(),
                     close_tabs: vec!["文件 1".into(), "文件 2".into(), "文件 3".into()],
                     close_tab_ix: 0,
@@ -4704,6 +4950,61 @@ fn main() {
                             })
                         })
                     },
+                    async_combobox: {
+                        let entity = cx.entity();
+                        let executor = cx.background_executor().clone();
+                        let fail_next_error = Arc::new(AtomicBool::new(true));
+                        cx.new(|cx| {
+                            AsyncCombobox::new(cx, move |query| {
+                                let executor = executor.clone();
+                                let fail_next_error = fail_next_error.clone();
+                                Box::pin(async move {
+                                    executor.timer(Duration::from_millis(650)).await;
+                                    let query = query.to_lowercase();
+                                    if query.contains("error") {
+                                        if fail_next_error.swap(false, Ordering::Relaxed) {
+                                            Err("模拟网络错误".into())
+                                        } else {
+                                            Ok(vec!["模拟恢复成功".into()])
+                                        }
+                                    } else {
+                                        fail_next_error.store(true, Ordering::Relaxed);
+                                        if query.contains("none") {
+                                            Ok(Vec::new())
+                                        } else {
+                                            Ok([
+                                                "GPUI",
+                                                "GTK",
+                                                "Qt",
+                                                "Electron",
+                                                "Tauri",
+                                                "Slint",
+                                                "Iced",
+                                                "Flutter",
+                                            ]
+                                            .into_iter()
+                                            .filter(|item| {
+                                                query.is_empty()
+                                                    || item.to_lowercase().contains(&query)
+                                            })
+                                            .map(Into::into)
+                                            .collect())
+                                        }
+                                    }
+                                })
+                            })
+                            .debounce(Duration::from_millis(250))
+                            .placeholder("搜索框架，例如 gpui / tauri…")
+                            .on_select(move |label, _, cx| {
+                                let label = label.to_string();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.async_pick = label;
+                                    cx.notify();
+                                });
+                            })
+                        })
+                    },
+                    async_pick: String::new(),
                     text_area: cx.new(|cx| {
                         TextArea::new(cx)
                             .placeholder("多行文本，支持换行 / 选区 / 中文输入法")
@@ -4738,6 +5039,7 @@ fn main() {
                     vsplit_ratio: 0.5,
                     step_ix: 0,
                     carousel_ix: 0,
+                    image_preview: cx.new(|cx| ImagePreviewState::new(cx)),
                     last_search: String::new(),
                     number_val: None,
                     input_tags: default_input_tags(),

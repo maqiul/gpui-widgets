@@ -18,8 +18,19 @@ use crate::{
 };
 
 /// 跨帧持久化的拖拽状态
+#[derive(Default)]
 struct SliderState {
     dragging: bool,
+    drag_value: Option<f32>,
+}
+
+fn take_drag_commit(state: &mut SliderState) -> Option<f32> {
+    if !state.dragging {
+        return None;
+    }
+    let value = state.drag_value.take();
+    state.dragging = false;
+    value
 }
 
 /// 滑杆交互状态。
@@ -161,6 +172,7 @@ pub struct Slider {
     marks: Vec<(f32, SharedString)>,
     colors: SliderColors,
     on_change: Option<Rc<dyn Fn(&f32, &mut Window, &mut App)>>,
+    on_commit: Option<Rc<dyn Fn(&f32, &mut Window, &mut App)>>,
 }
 
 impl Slider {
@@ -177,6 +189,7 @@ impl Slider {
             marks: Vec::new(),
             colors: SliderColors::default(),
             on_change: None,
+            on_commit: None,
         }
     }
 
@@ -225,6 +238,12 @@ impl Slider {
 
     pub fn on_change(mut self, listener: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
         self.on_change = Some(Rc::new(listener));
+        self
+    }
+
+    /// 一次交互完成时提交；鼠标松开、键盘调整与无障碍操作各触发一次
+    pub fn on_commit(mut self, listener: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
+        self.on_commit = Some(Rc::new(listener));
         self
     }
 
@@ -307,7 +326,9 @@ impl IntoElement for Slider {
 
         if !self.disabled {
             let on_change = self.on_change.clone();
+            let on_commit = self.on_commit.clone();
             let keyboard_on_change = on_change.clone();
+            let keyboard_on_commit = on_commit.clone();
             let vertical = self.vertical;
             let current = self.value;
             let (min, max, step) = (self.min, self.max, self.step);
@@ -323,10 +344,13 @@ impl IntoElement for Slider {
                     if let Some(on_change) = &keyboard_on_change {
                         on_change(&value, window, cx);
                     }
+                    if let Some(on_commit) = &keyboard_on_commit {
+                        on_commit(&value, window, cx);
+                    }
                     cx.stop_propagation();
                 }
             });
-            if let Some(on_change) = on_change {
+            if on_change.is_some() || on_commit.is_some() {
                 let current = self.value;
                 let (min, max, step) = (self.min, self.max, self.step);
                 let increment = step.filter(|step| *step > 0.).unwrap_or(if max > min {
@@ -334,28 +358,48 @@ impl IntoElement for Slider {
                 } else {
                     0.
                 });
-                let value_on_change = on_change.clone();
                 wrapper = wrapper
-                    .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
-                        if let Some(accesskit::ActionData::NumericValue(value)) = data
-                            && let Some(value) = value_to_f32(*value)
-                        {
-                            let value = snap_value(value, min, max, step);
-                            value_on_change(&value, window, cx);
+                    .on_a11y_action(AccessibleAction::SetValue, {
+                        let on_change = on_change.clone();
+                        let on_commit = on_commit.clone();
+                        move |data, window, cx| {
+                            if let Some(accesskit::ActionData::NumericValue(value)) = data
+                                && let Some(value) = value_to_f32(*value)
+                            {
+                                let value = snap_value(value, min, max, step);
+                                if let Some(on_change) = &on_change {
+                                    on_change(&value, window, cx);
+                                }
+                                if let Some(on_commit) = &on_commit {
+                                    on_commit(&value, window, cx);
+                                }
+                            }
                         }
                     })
                     .on_a11y_action(AccessibleAction::Increment, {
                         let on_change = on_change.clone();
+                        let on_commit = on_commit.clone();
                         move |_, window, cx| {
                             let value = snap_value(current + increment, min, max, step);
-                            on_change(&value, window, cx);
+                            if let Some(on_change) = &on_change {
+                                on_change(&value, window, cx);
+                            }
+                            if let Some(on_commit) = &on_commit {
+                                on_commit(&value, window, cx);
+                            }
                         }
                     })
                     .on_a11y_action(AccessibleAction::Decrement, {
                         let on_change = on_change.clone();
+                        let on_commit = on_commit.clone();
                         move |_, window, cx| {
                             let value = snap_value(current - increment, min, max, step);
-                            on_change(&value, window, cx);
+                            if let Some(on_change) = &on_change {
+                                on_change(&value, window, cx);
+                            }
+                            if let Some(on_commit) = &on_commit {
+                                on_commit(&value, window, cx);
+                            }
                         }
                     });
             }
@@ -372,6 +416,7 @@ impl IntoElement for Slider {
             marks: self.marks,
             colors: self.colors,
             on_change: self.on_change,
+            on_commit: self.on_commit,
         })
     }
 }
@@ -443,6 +488,7 @@ struct SliderVisual {
     marks: Vec<(f32, SharedString)>,
     colors: SliderColors,
     on_change: Option<Rc<dyn Fn(&f32, &mut Window, &mut App)>>,
+    on_commit: Option<Rc<dyn Fn(&f32, &mut Window, &mut App)>>,
 }
 
 impl SliderVisual {
@@ -507,8 +553,10 @@ impl Element for SliderVisual {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let state =
-            window.use_keyed_state(self.id.clone(), cx, |_, _| SliderState { dragging: false });
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| SliderState {
+            dragging: false,
+            drag_value: None,
+        });
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         PrepaintState { hitbox, state }
     }
@@ -726,6 +774,7 @@ impl Element for SliderVisual {
         let vertical = self.vertical;
         let (min, max, step) = (self.min, self.max, self.step);
         let on_change = self.on_change.clone();
+        let on_commit = self.on_commit.clone();
         let hitbox = prepaint.hitbox.clone();
         let state = prepaint.state.clone();
 
@@ -741,13 +790,13 @@ impl Element for SliderVisual {
                 if !hitbox.is_hovered(window) {
                     return;
                 }
-                state.update(cx, |state, _| state.dragging = true);
+                let value = value_from_pos(event.position, content, vertical, min, max, step);
+                state.update(cx, |state, _| {
+                    state.dragging = true;
+                    state.drag_value = Some(value);
+                });
                 if let Some(on_change) = &on_change {
-                    on_change(
-                        &value_from_pos(event.position, content, vertical, min, max, step),
-                        window,
-                        cx,
-                    );
+                    on_change(&value, window, cx);
                 }
             }
         });
@@ -761,25 +810,33 @@ impl Element for SliderVisual {
                     return;
                 }
                 if event.pressed_button != Some(MouseButton::Left) {
-                    state.update(cx, |state, _| state.dragging = false);
+                    state.update(cx, |state, _| {
+                        state.dragging = false;
+                        state.drag_value = None;
+                    });
                     return;
                 }
+                let value = value_from_pos(event.position, content, vertical, min, max, step);
+                state.update(cx, |state, _| state.drag_value = Some(value));
                 if let Some(on_change) = &on_change {
-                    on_change(
-                        &value_from_pos(event.position, content, vertical, min, max, step),
-                        window,
-                        cx,
-                    );
+                    on_change(&value, window, cx);
                 }
             }
         });
 
-        // 松开：结束拖拽
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
-                return;
+        // 松开：提交拖动途中的最新值并结束拖拽
+        window.on_mouse_event({
+            let state = state.clone();
+            let on_commit = on_commit.clone();
+            move |event: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                    return;
+                }
+                let value = state.update(cx, |state, _| take_drag_commit(state));
+                if let (Some(on_commit), Some(value)) = (&on_commit, value) {
+                    on_commit(&value, window, cx);
+                }
             }
-            state.update(cx, |state, _| state.dragging = false);
         });
     }
 }
@@ -822,5 +879,31 @@ mod tests {
         assert_eq!(snap_value(-1., 0., 1., None), 0.);
         assert!((snap_value(0.26, 0., 1., Some(0.1)) - 0.3).abs() < 1e-6);
         assert_eq!(snap_value(0.5, 1., 1., Some(0.1)), 1.);
+    }
+
+    #[test]
+    fn take_drag_commit_uses_latest_value_and_clears_state() {
+        let mut state = SliderState {
+            dragging: true,
+            drag_value: Some(0.4),
+        };
+        state.drag_value = Some(0.7);
+
+        assert_eq!(take_drag_commit(&mut state), Some(0.7));
+        assert!(!state.dragging);
+        assert_eq!(state.drag_value, None);
+        assert_eq!(take_drag_commit(&mut state), None);
+    }
+
+    #[test]
+    fn take_drag_commit_requires_active_drag_and_value() {
+        let mut state = SliderState::default();
+        state.drag_value = Some(0.5);
+        assert_eq!(take_drag_commit(&mut state), None);
+
+        state.dragging = true;
+        state.drag_value = None;
+        assert_eq!(take_drag_commit(&mut state), None);
+        assert!(!state.dragging);
     }
 }

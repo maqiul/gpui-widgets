@@ -6,14 +6,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, CursorStyle, Deferred, ElementId, IntoElement, MouseButton, ParentElement,
-    Pixels, Role, SharedString, Window, deferred, div, prelude::*, px,
+    AnyElement, App, CursorStyle, ElementId, IntoElement, MouseButton, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, Window, deferred, div, prelude::*, px,
 };
 
 use crate::theme::metric::{DrawerMetric, drawer_style};
 use crate::{
     a11y::{self, Semantics},
     controls::scrollbar::VerticalScroll,
+    feedback::focus_scope::{OverlayCloser, OverlayInitialFocus, RenderOnceElement, focus_scope},
     motion, theme,
 };
 
@@ -50,6 +51,8 @@ pub struct Drawer {
     placement: DrawerPlacement,
     closable: bool,
     mask_closable: bool,
+    keyboard_closable: bool,
+    initial_focus: OverlayInitialFocus,
     on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
@@ -64,6 +67,8 @@ impl Drawer {
             placement: DrawerPlacement::default(),
             closable: true,
             mask_closable: true,
+            keyboard_closable: true,
+            initial_focus: OverlayInitialFocus::First,
             on_close: None,
         }
     }
@@ -108,7 +113,19 @@ impl Drawer {
         self
     }
 
-    /// 关闭回调（点击遮罩或 ✕ 时触发）
+    /// Esc 是否关闭（默认 true）；仅最上层浮层响应
+    pub fn keyboard_closable(mut self, closable: bool) -> Self {
+        self.keyboard_closable = closable;
+        self
+    }
+
+    /// 初始焦点：默认第一个可 Tab 控件，也可指定最后一个或固定句柄
+    pub fn initial_focus(mut self, target: OverlayInitialFocus) -> Self {
+        self.initial_focus = target;
+        self
+    }
+
+    /// 关闭回调（点击遮罩、✕ 或 Esc 时触发）
     pub fn on_close(mut self, listener: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(listener));
         self
@@ -138,9 +155,15 @@ impl ParentElement for Drawer {
 }
 
 impl IntoElement for Drawer {
-    type Element = Deferred;
+    type Element = RenderOnceElement<Self>;
 
     fn into_element(self) -> Self::Element {
+        RenderOnceElement::new(self)
+    }
+}
+
+impl RenderOnce for Drawer {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let m = theme::with(DrawerMetric::resolve);
         let style = theme::with(drawer_style);
         let placement = self.placement;
@@ -156,6 +179,8 @@ impl IntoElement for Drawer {
         let dialog_semantics = Semantics::new(Role::Dialog, self.title.clone())
             .id(dialog_id.clone())
             .focusable(true);
+        let closer = OverlayCloser::new(backdrop_id.clone(), window);
+        let dismiss = closer.callback();
         let mut header = div()
             .flex()
             .flex_row()
@@ -165,31 +190,32 @@ impl IntoElement for Drawer {
             .border_b(px(m.border_width))
             .border_color(style.border);
 
-        if self.closable {
-            if let Some(on_close) = on_close.clone() {
-                let close = div()
-                    .id(ElementId::Name(close_id.clone().into()))
-                    .mr(px(m.close_gap))
-                    .w(px(m.close_size))
-                    .h(px(m.close_size))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(m.close_radius))
-                    .text_size(px(m.header_font_size))
-                    .line_height(px(m.header_font_size))
-                    .text_color(style.close)
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(move |s| s.text_color(style.close_hover).bg(style.close_hover_bg))
-                    .active(move |s| s.bg(style.close_active_bg))
-                    .child("✕");
-                let close = a11y::click_void(close, move |window, cx| on_close(window, cx));
-                let close = Semantics::new(Role::Button, "关闭抽屉")
-                    .id(close_id)
-                    .focusable(true)
-                    .apply(close);
-                header = header.child(close);
-            }
+        if self.closable && on_close.is_some() {
+            let close = div()
+                .id(ElementId::Name(close_id.clone().into()))
+                .mr(px(m.close_gap))
+                .w(px(m.close_size))
+                .h(px(m.close_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(m.close_radius))
+                .text_size(px(m.header_font_size))
+                .line_height(px(m.header_font_size))
+                .text_color(style.close)
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.text_color(style.close_hover).bg(style.close_hover_bg))
+                .active(move |s| s.bg(style.close_active_bg))
+                .child("✕");
+            let close = a11y::click_void(close, {
+                let dismiss = dismiss.clone();
+                move |window, cx| dismiss(window, cx)
+            });
+            let close = Semantics::new(Role::Button, "关闭抽屉")
+                .id(close_id)
+                .focusable(true)
+                .apply(close);
+            header = header.child(close);
         }
 
         header = header.child(
@@ -199,7 +225,7 @@ impl IntoElement for Drawer {
                 .line_height(px(m.header_line_height))
                 .font_weight(gpui::FontWeight(title_weight))
                 .text_color(style.text)
-                .child(self.title),
+                .child(self.title.clone()),
         );
 
         let mut panel = div()
@@ -273,18 +299,29 @@ impl IntoElement for Drawer {
             DrawerPlacement::Left => backdrop.justify_start(),
         }
         .child(panel);
-        if self.mask_closable {
-            if let Some(on_close) = on_close {
-                backdrop = backdrop
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| on_close(window, cx));
-            }
+        if self.mask_closable && on_close.is_some() {
+            backdrop = backdrop.on_mouse_down(MouseButton::Left, {
+                let dismiss = dismiss.clone();
+                move |_, window, cx| dismiss(window, cx)
+            });
         }
 
-        deferred(motion::enter(
-            backdrop_id,
-            backdrop,
-            |backdrop, progress| backdrop.opacity(progress),
-        ))
+        deferred(
+            focus_scope(
+                backdrop_id.clone(),
+                self.title,
+                motion::enter(backdrop_id, backdrop, |backdrop, progress| {
+                    backdrop.opacity(progress)
+                }),
+                on_close,
+                self.initial_focus,
+                self.keyboard_closable,
+                window,
+                cx,
+            )
+            .into_any_element(),
+        )
+        .into_any_element()
     }
 }
 

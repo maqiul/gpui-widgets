@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// 行高 = 文字行高 + 上下单元格内边距
-fn row_height() -> f32 {
+pub(crate) fn row_height() -> f32 {
     theme::with(|t| {
         let m = TableMetric::resolve(t);
         m.line_height + m.cell_padding_block * 2.
@@ -36,11 +36,11 @@ fn cell_padding_block() -> f32 {
     theme::with(|t| TableMetric::resolve(t).cell_padding_block)
 }
 
-fn cell_padding_inline() -> f32 {
+pub(crate) fn cell_padding_inline() -> f32 {
     theme::with(|t| TableMetric::resolve(t).cell_padding_inline)
 }
 
-fn selection_column_width() -> f32 {
+pub(crate) fn selection_column_width() -> f32 {
     theme::with(|t| TableMetric::resolve(t).selection_column_width)
 }
 
@@ -52,23 +52,23 @@ fn default_col_width() -> f32 {
     theme::with(|t| TableMetric::resolve(t).default_col_width)
 }
 
-fn header_bg() -> gpui::Hsla {
+pub(crate) fn header_bg() -> gpui::Hsla {
     theme::with(|t| table_style(t).header_bg)
 }
 
-fn header_color() -> gpui::Hsla {
+pub(crate) fn header_color() -> gpui::Hsla {
     theme::with(|t| table_style(t).header_color)
 }
 
-fn border_color() -> gpui::Hsla {
+pub(crate) fn border_color() -> gpui::Hsla {
     theme::with(|t| table_style(t).border_color)
 }
 
-fn row_hover_bg() -> gpui::Hsla {
+pub(crate) fn row_hover_bg() -> gpui::Hsla {
     theme::with(|t| table_style(t).row_hover_bg)
 }
 
-fn row_selected_bg() -> gpui::Hsla {
+pub(crate) fn row_selected_bg() -> gpui::Hsla {
     theme::with(|t| table_style(t).row_selected_bg)
 }
 
@@ -1859,7 +1859,7 @@ impl Table {
     }
 }
 
-fn next_sort(current: Option<(usize, bool)>, col: usize) -> (usize, bool) {
+pub(crate) fn next_sort(current: Option<(usize, bool)>, col: usize) -> (usize, bool) {
     match current {
         Some((c, desc)) if c == col => (col, !desc),
         _ => (col, false),
@@ -1897,7 +1897,7 @@ fn range_selection(
 }
 
 /// 表格勾选列的小方框（checked 全选中 / half 半选横杠）
-fn check_box(id: &str, checked: bool, half: bool) -> Stateful<Div> {
+pub(crate) fn check_box(id: &str, checked: bool, half: bool) -> Stateful<Div> {
     let radius = theme::with(|t| t.border_radius_sm);
     let mut box_el = div()
         .id(ElementId::Name(id.to_string().into()))

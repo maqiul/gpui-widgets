@@ -1,7 +1,7 @@
 //! 外部文件拖放区：接收从操作系统拖入的文件 / 文件夹，
 //!
 //! - 拖入悬停时整块高亮（拖拽落点高亮）
-//! - 支持按扩展名过滤，未命中的文件走 `on_reject`
+//! - 支持按扩展名或目录模式过滤，未通过的路径走 `on_reject`
 //! - 禁用态不响应拖放
 //!
 //! gpui 会把平台的 `FileDropEvent` 翻译成携带 [`ExternalPaths`] 的内部拖拽，
@@ -32,6 +32,8 @@ pub struct DropZone {
     title: SharedString,
     hint: SharedString,
     accept: Vec<SharedString>,
+    accept_directories: bool,
+    multiple: bool,
     height: f32,
     disabled: bool,
     on_drop: Option<Rc<dyn Fn(&[PathBuf], &mut Window, &mut App)>>,
@@ -46,6 +48,8 @@ impl DropZone {
             title: "拖拽文件到此处上传".into(),
             hint: "松开鼠标即可添加".into(),
             accept: Vec::new(),
+            accept_directories: false,
+            multiple: true,
             height: 132.,
             disabled: false,
             on_drop: None,
@@ -81,6 +85,18 @@ impl DropZone {
         self
     }
 
+    /// 仅允许目录通过（目录不参与扩展名过滤，文件将被拒绝）
+    pub fn accept_directories(mut self, accept: bool) -> Self {
+        self.accept_directories = accept;
+        self
+    }
+
+    /// 是否允许多个文件通过；关闭时仅接受首个文件，其余进入拒绝回调
+    pub fn multiple(mut self, multiple: bool) -> Self {
+        self.multiple = multiple;
+        self
+    }
+
     /// 区域高度（默认 132）
     pub fn height(mut self, height: f32) -> Self {
         self.height = height;
@@ -102,7 +118,7 @@ impl DropZone {
         self
     }
 
-    /// 被扩展名规则拒绝的文件
+    /// 被当前过滤规则拒绝的路径
     pub fn on_reject(
         mut self,
         listener: impl Fn(&[PathBuf], &mut Window, &mut App) + 'static,
@@ -124,6 +140,18 @@ pub fn is_accepted(path: &Path, accept: &[SharedString]) -> bool {
     accept
         .iter()
         .any(|item| item.trim_start_matches('.').eq_ignore_ascii_case(ext))
+}
+
+pub(crate) fn is_accepted_path(
+    path: &Path,
+    accept: &[SharedString],
+    accept_directories: bool,
+) -> bool {
+    if path.is_dir() {
+        accept_directories
+    } else {
+        !accept_directories && is_accepted(path, accept)
+    }
 }
 
 impl RenderOnce for DropZone {
@@ -222,7 +250,8 @@ impl RenderOnce for DropZone {
         }
 
         let accept = self.accept.clone();
-        let accept_for_can = accept.clone();
+        let accept_directories = self.accept_directories;
+        let multiple = self.multiple;
         let on_drop = self.on_drop.clone();
         let on_reject = self.on_reject.clone();
 
@@ -231,24 +260,16 @@ impl RenderOnce for DropZone {
                 // 拖入悬停：整块高亮（落点反馈）
                 style.bg(theme::primary_bg()).border_color(theme::primary())
             })
-            .can_drop(move |value, _window, _cx| {
-                value
-                    .downcast_ref::<ExternalPaths>()
-                    .map(|paths| {
-                        accept_for_can.is_empty()
-                            || paths
-                                .paths()
-                                .iter()
-                                .any(|path| is_accepted(path, &accept_for_can))
-                    })
-                    .unwrap_or(false)
-            })
+            .can_drop(|value, _window, _cx| value.downcast_ref::<ExternalPaths>().is_some())
             .on_drop::<ExternalPaths>(move |paths, window, cx| {
-                let (accepted, rejected): (Vec<PathBuf>, Vec<PathBuf>) = paths
+                let (mut accepted, mut rejected): (Vec<PathBuf>, Vec<PathBuf>) = paths
                     .paths()
                     .iter()
                     .cloned()
-                    .partition(|path| is_accepted(path, &accept));
+                    .partition(|path| is_accepted_path(path, &accept, accept_directories));
+                if !multiple && accepted.len() > 1 {
+                    rejected.extend(accepted.split_off(1));
+                }
                 if !accepted.is_empty()
                     && let Some(listener) = on_drop.as_ref()
                 {
@@ -260,5 +281,79 @@ impl RenderOnce for DropZone {
                     listener(&rejected, window, cx);
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accept(items: &[&str]) -> Vec<SharedString> {
+        items.iter().map(|item| (*item).into()).collect()
+    }
+
+    fn partition(paths: &[&str], accept: &[SharedString]) -> (Vec<String>, Vec<String>) {
+        let (accepted, rejected): (Vec<PathBuf>, Vec<PathBuf>) = paths
+            .iter()
+            .map(|path| PathBuf::from(*path))
+            .partition(|path| is_accepted(path, accept));
+        (
+            accepted
+                .iter()
+                .map(|path| path.to_str().unwrap().to_string())
+                .collect(),
+            rejected
+                .iter()
+                .map(|path| path.to_str().unwrap().to_string())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn extension_filter_is_case_insensitive_and_accepts_dotted_items() {
+        let accept = accept(&[".RS", "toml"]);
+        assert!(is_accepted(Path::new("main.rs"), &accept));
+        assert!(is_accepted(Path::new("CONFIG.TOML"), &accept));
+        assert!(!is_accepted(Path::new("image.png"), &accept));
+        assert!(!is_accepted(Path::new("LICENSE"), &accept));
+    }
+
+    #[test]
+    fn empty_accept_list_accepts_every_path() {
+        assert!(is_accepted(Path::new("image.png"), &[]));
+        assert!(is_accepted(Path::new("LICENSE"), &[]));
+    }
+
+    #[test]
+    fn directories_bypass_extension_filter_only_when_enabled() {
+        let directory = std::env::temp_dir();
+        let accept = accept(&["rs"]);
+        assert!(!is_accepted_path(&directory, &accept, false));
+        assert!(is_accepted_path(&directory, &accept, true));
+        assert!(is_accepted_path(Path::new("main.rs"), &accept, false));
+        assert!(!is_accepted_path(Path::new("main.rs"), &accept, true));
+        assert!(!is_accepted_path(Path::new("main.rs"), &[], true));
+    }
+
+    #[test]
+    fn fully_rejected_batch_reaches_reject_partition() {
+        assert_eq!(
+            partition(&["a.png", "b.jpg"], &accept(&["rs", "toml"])),
+            (vec![], vec!["a.png".to_string(), "b.jpg".to_string()])
+        );
+    }
+
+    #[test]
+    fn mixed_batch_preserves_order_in_both_partitions() {
+        assert_eq!(
+            partition(
+                &["a.png", "main.RS", "b.jpg", "config.toml"],
+                &accept(&["rs", "toml"]),
+            ),
+            (
+                vec!["main.RS".to_string(), "config.toml".to_string()],
+                vec!["a.png".to_string(), "b.jpg".to_string()]
+            )
+        );
     }
 }

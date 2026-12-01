@@ -2,7 +2,7 @@
 
 # gpui-widgets
 
-基于 [GPUI](https://gpui.rs)（Zed 的 GPU 加速 UI 框架）的通用控件库，Rust 编写，包含 **107 个已文档化控件 / 110 个条目，另有 8 个公开高级/宿主模块**（含参照 Ant Design 组件总览补齐的导航 / 展示 / 录入 / 反馈类，及后续属性对齐、数据可视化、AI 对话与性能监视扩充），可直接被其他项目依赖使用。
+基于 [GPUI](https://gpui.rs)（Zed 的 GPU 加速 UI 框架）的通用控件库，Rust 编写，包含 **109 个已文档化控件 / 112 个条目，另有 8 个公开高级/宿主模块**（含参照 Ant Design 组件总览补齐的导航 / 展示 / 录入 / 反馈类，及后续属性对齐、数据可视化、AI 对话与性能监视扩充），可直接被其他项目依赖使用。
 
 依赖 crates.io 公开发布的 `gpui-pre = "=0.3.14"`（Zed GPUI 快照的第三方重发，crate 内库名仍为 `gpui`），**无需本地 zed 源码**。
 
@@ -21,8 +21,8 @@
 | 通用 | `Button` `Link` `Title/Paragraph/Text` `Kbd` `Toolbar` |
 | 布局 | `Row/Col` `Header/Sider/Content/Footer` `Space` `Splitter` `Scrollbar` |
 | 导航 | `Anchor` `Breadcrumb` `DropdownMenu` `MenuBar` `NavMenu` `Pagination` `Steps` `Tabs` `ContextMenu` `FloatButton` `CommandPalette` |
-| 数据录入 | `TextInput` `TextArea` `PasswordInput` `OtpInput` `SearchInput` `NumberInput` `Stepper` `TagInput` `Autocomplete` `Mentions` `Select` `MultiSelect` `Cascader` `TreeSelect` `Checkbox` `Radio` `Switch` `Slider` `Rating` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `Upload` `UploadList` `FilePicker` `Form` `FormItem` |
-| 数据展示 | `Table` `TreeTable` `Tree` `List` `Card` `Descriptions` `Statistic` `Countdown` `Calendar` `Timeline` `Tag` `Badge` `CountBadge` `Avatar` `ImageView` `VideoPlayer` `Carousel` `BarChart` `LineChart` `Sparkline` `PieChart` `GaugeChart` `ScatterChart` `Heatmap` `RadarChart` `FunnelChart` `QRCode` `CodeBlock` `DiffView` `MarkdownEditor` `Empty` `Segmented` `Accordion` `Tooltip` `Popover` `Tour` |
+| 数据录入 | `TextInput` `TextArea` `PasswordInput` `OtpInput` `SearchInput` `NumberInput` `Stepper` `TagInput` `Autocomplete` `Mentions` `Select` `MultiSelect` `Cascader` `TreeSelect` `Checkbox` `Radio` `Switch` `Slider` `Rating` `DatePicker` `DateRangePicker` `TimePicker` `ColorPicker` `Transfer` `Upload` `UploadField` `UploadList` `FilePicker` `Form` `FormItem` |
+| 数据展示 | `Table` `DataTable` `TreeTable` `Tree` `List` `Card` `Descriptions` `Statistic` `Countdown` `Calendar` `Timeline` `Tag` `Badge` `CountBadge` `Avatar` `ImageView` `VideoPlayer` `Carousel` `BarChart` `LineChart` `Sparkline` `PieChart` `GaugeChart` `ScatterChart` `Heatmap` `RadarChart` `FunnelChart` `QRCode` `CodeBlock` `DiffView` `MarkdownEditor` `Empty` `Segmented` `Accordion` `Tooltip` `Popover` `Tour` |
 | 反馈 | `Alert` `Modal` `Drawer` `ToastStack` `ToastHost` `NotificationStack` `NotificationHost` `NotificationCenter` `Popconfirm` `ProgressBar` `RingProgress` `Result` `Skeleton` `Spinner` `Watermark` |
 | AI 对话 | `Welcome` `Prompts` `Bubble` `Sender` `Conversations` `ThoughtChain` |
 | 辅助与主题 | `misc` `theme` `FpsMeter` |
@@ -76,6 +76,7 @@
 | `Stepper` | 数值步进器：− / + 按钮，`min()` / `max()` / `step()` / `disabled()`，边界自动置灰 |
 | `TagInput` | 标签输入：回车添加（自动去重）/ 空草稿退格删末尾 / ✕ 删单个，`initial_tags()`，本身是 `Entity` |
 | `Autocomplete` | 自动完成：输入过滤候选（大小写不敏感），↑↓ 选择 / 回车确认，本身是 `Entity` |
+| `AsyncCombobox` | 远程搜索：250ms 防抖、取消旧任务、latest-wins，loading / empty / error / retry，支持 ↑↓ / Home / End / Enter / Esc，本身是 `Entity` |
 | `Mentions` | @ 提及输入：输入 @ 弹出候选浮层，选中替换为「@名称 」，本身是 `Entity`，`on_select(&SharedString)` |
 | `Select` | 下拉选择器：菜单默认与触发框同宽、贴框下方展开（下方空间不足时自动翻转到上方），点击外部收起；展开状态受控（`open()` + `on_open_change()`）；`value(Option<usize>)` 可空选中，`allow_clear()` ✕ 清空，`searchable()` 菜单内搜索过滤 |
 | `MultiSelect` | 多选下拉：触发框显示已选芯片（✕ 可单项移除），菜单带勾选标记、选中不收起，`on_change(&Vec<usize>)`，展开状态同样受控 |
@@ -84,7 +85,7 @@
 | `Checkbox` | 复选框，可带标签，受控组件，`indeterminate()` 半选态 |
 | `Radio` | 单选按钮，配合父视图状态组成单选组 |
 | `Switch` | 开关，可带标签，`small()` 小尺寸，`loading()` 加载态，`text(on, off)` 轨道内文字 |
-| `Slider` | 滑杆：点击定位 + 拖拽，`range()` / `step()`，`vertical()` 垂直方向，`marks()` 刻度圆点 + 标签，需唯一 id |
+| `Slider` | 滑杆：点击定位 + 拖拽，`range()` / `step()`，`vertical()` 垂直方向，`marks()` 刻度圆点 + 标签，`on_commit()` 在松开 / 键盘 / 无障碍操作时提交，需唯一 id |
 | `Rating` | 星级评分：`max()` / `readonly()`，点击当前星数可清零 |
 | `DatePicker` | 日期选择器：日历浮层（月导航 / 今日快捷 / 选中高亮），值与显示月份均受控，`disabled()` 禁用，`allow_clear()` + `on_clear()` 清空 |
 | `DateRangePicker` | 日期范围选择器：先点起点再点终点（早于起点则重选），值 `Option<(Date, Date)>` 与展开 / 月份受控，`allow_clear()` + `on_clear()`，范围内日期高亮 |
@@ -92,6 +93,7 @@
 | `ColorPicker` | 颜色选择器：24 色预设色板，触发框显示色块 + HEX，选中即回调并收起 |
 | `Transfer` | 穿梭框：左右双面板勾选 + →← 移动，`target_keys()` / `selected()` 受控，`titles()` 自定义标题 |
 | `Upload` | 上传触发区：虚线框 + 图标 + `text()` / `hint()` 文案，`disabled()`，`on_click` 2 参回调（由调用方打开文件对话框，不内置拖放） |
+| `UploadField` | 统一文件入口：点击打开系统对话框或 OS 拖放，`multiple()` / `directories()` / 扩展名过滤，`on_accept` / `on_reject` 3 参回调 |
 | `UploadList` | 上传文件列表：`UploadFile` 名称 / 状态（Done / Uploading / Error）/ 进度条，`on_remove(&usize)` |
 | `FilePicker` | 文件选择按钮：系统原生对话框，`multiple()` / `directories()` / `prompt()`，异步 `on_pick` 回传路径 |
 | `Form` | 表单布局容器：默认纵向排列 FormItem，`inline()` 横向换行，`gap()` 项间距；配套 `Rule`（`required` / `min_len` / `max_len` / `custom`）+ `validate()` 受控校验 helper |
@@ -102,6 +104,7 @@
 | 控件 | 说明 |
 |---|---|
 | `Table` | 数据表格：`column_widths()` 列宽（默认均分），`striped()` 斑马纹，行选中受控 + `on_row_click()`，↑ / ↓ / Home / End 行导航（虚拟模式自动滚入视野）；`sortable()` + `sort()` + `on_sort()` 表头排序，`selectable()` + `selected_rows()` + `on_selected_rows()` 多选，空数据自动显示空态；`pagination(page, page_size)` + `on_page_change()` 内置分页（回调仍用全局下标，全选仅当前页），`row_detail()` + `expanded_rows()` + `on_expand()` 展开行，`fixed_left()` / `fixed_right_columns(n)` 固定左右列 + 横向滚动（与展开行互斥），`resizable_columns(true)` 表头拖拽/键盘调宽，`filterable()` + `filter()` + `on_filter_change()` 筛选，`editable_columns()` + `editing()` + `on_edit_start()` / `on_cell_change()` / `on_edit_end()` 受控单元格编辑，`bordered()` 全边框，`show_header(bool)` 表头显隐 |
+| `DataTable` | 稳定行键数据表格：`DataRow::new(key, cells)` 每行以业务 key 标识，排序 / 过滤 / 换页后选中项与键盘游标不串行；`DataColumn` 支持 `width()` / `align()` / `sortable()` / `render()` 富单元格（头像、徽标、进度条等）；`selectable()` + `selected_keys()` + `on_selected_keys()` 多选（Ctrl 多选、Shift 连选），↑ / ↓ / Home / End 键盘导航，`striped()` / `bordered()` / `empty()`；行高统一，单元格内容需自行适配高度 |
 | `TreeTable` | 树形表格：`TreeTableNode` 行内多列 + 层级节点，展开 / 选中 / 勾选集合受控且回调使用稳定节点 id；父子级联勾选与半选态，方向键 / Home / End / 左右键 / Enter / Space 键盘操作，固定行高 `virtualized(height)` 虚拟滚动与选中行自动跟焦 |
 | `Tree` | 树形控件：`TreeNode` 嵌套（`Clone`），展开集合 / 选中 id 受控，`on_toggle()` / `on_select()`；`checkable()` + `checked()` + `on_check()` 勾选父子联动，`draggable()` + `on_drop_node(&TreeDrop)` 拖拽移动（重组由调用方用 `take_node()` / `find_node_mut()` / `push_child()` 完成） |
 | `List` | 列表：`ListItem` 标题 / 描述 / 头像 / `extra()` 右侧元素，`header()` / `footer()`；`selected()` + `on_select()` 受控选中，点击与 ↑ / ↓ / Home / End 导航，虚拟模式自动滚入视野 |
@@ -116,6 +119,7 @@
 | `CountBadge` | 数字角标：包裹子元素右上角计数，`max()` 溢出显示 99+，`dot()` 红点模式，`show_zero()`，`size(BadgeSize::Small)` 小尺寸，`color()` 自定义底色，`offset(x, y)` 位置偏移，`title()` / `aria_label()` |
 | `Avatar` | 头像：名字首字符或 `image()` 图片，加载中/失败回退首字符；`image_error()` 受控失败态 + `on_image_error()` 回调，`size()` 自定义边长同步缩放文字，`square()` 圆角方形 |
 | `ImageView` | 图片：封装 gpui `img`，支持本地文件 / http(s) / 内存帧，`fit_cover()` / `fit_contain()` / `fit_fill()` / `rounded()` / `grayscale()`，内置 loading 与失败占位；远程图可配 `RemoteImageCache` 获得有界 LRU、超时、重试与大小限制 |
+| `ImagePreview` | 图片预览浮层（`Entity`）：多图 ‹ › 浏览 + 计数器，1.0~4.0 等比缩放、拖动平移（对称钳制）与 90° 旋转，← → / Home / End / + − / 0 / R / Shift+R / Esc 键盘操作；远程图复用 `RemoteImageCache`，配合 `Markdown::on_image` 点击文中图片放大查看 |
 | `VideoPlayer` | 视频播放器（**仅 Windows**）：Media Foundation 后台解码，内置播放/暂停按钮 + 进度拖拽条，`play()` / `pause()` / `seek()`，本身是 `Entity` |
 | `Carousel` | 轮播图：`ImageSource` 列表，‹ › 循环切换 + 底部圆点直达 + 计数，`current()` 受控，需唯一 id |
 | `BarChart` | 柱状图：`BarDatum` 标签 + 数值 + 单柱颜色，`height()` / `max()` |
@@ -143,8 +147,8 @@
 | 控件 | 说明 |
 |---|---|
 | `Alert` | 提示条：`info()` / `success()` / `warning()` / `danger()`，`description()` / `on_close()`，`banner()` 通栏模式（无边框圆角） |
-| `Modal` | 模态对话框：遮罩 + 居中卡片，`width()` 卡片宽度，`closable()` / `mask_closable()` 控制 ✕ 与遮罩关闭，`footer()` 操作区，`id()` 实例唯一 id（默认按标题派生）；须在滚动容器之外渲染 |
-| `Drawer` | 抽屉：遮罩 + 侧滑面板，`placement(DrawerPlacement)` 左 / 右（默认右），`width()` / `footer()`，`closable()` / `mask_closable()`，`id()` 实例唯一 id（默认按标题派生）；须在滚动容器之外渲染 |
+| `Modal` | 模态对话框：遮罩 + 居中卡片，`width()` 卡片宽度，`closable()` / `mask_closable()` / `keyboard_closable()` 控制关闭，`initial_focus(OverlayInitialFocus)` 初始焦点，`footer()` 操作区，`id()` 实例唯一 id（默认按标题派生）；Tab / Shift+Tab 陷阱与关闭焦点恢复；须在滚动容器之外渲染 |
+| `Drawer` | 抽屉：遮罩 + 侧滑面板，`placement(DrawerPlacement)` 左 / 右（默认右），`width()` / `footer()`，`closable()` / `mask_closable()` / `keyboard_closable()`，`initial_focus(OverlayInitialFocus)`，`id()` 实例唯一 id（默认按标题派生）；与 Modal 共享浮层焦点栈；须在滚动容器之外渲染 |
 | `ToastStack` | 轻提示堆栈：顶部居中浮层，`ToastItem` 四种类型，稳定 key + `on_dismiss`，条目受控、✕ 移除 |
 | `ToastHost` | 自管轻提示：默认 3s / 4.5s / 6s 到期，悬停暂停，稳定 key，`max_count` 丢最旧，单 ticker；`Duration::ZERO` 常驻 |
 | `NotificationStack` | 通知堆栈：右上角浮层，`NotificationItem` 标题 / 描述 / 类型 / `action()` 按钮，稳定 key + `on_dismiss`，条目受控 |
@@ -181,7 +185,7 @@
 
 ## 高级与宿主模块
 
-以下 8 个模块已公开并完整收录于[控件参考手册](docs/controls-reference.md#十高级与宿主模块)，但不并入上面的 107 个已文档化控件 / 110 个条目，也不把总数写成 111。
+以下 8 个模块已公开并完整收录于[控件参考手册](docs/controls-reference.md#十高级与宿主模块)，但不并入上面的 109 个已文档化控件 / 112 个条目，也不把总数写成 113。
 
 | 模块 | 状态模型 | 用途 |
 |---|---|---|
@@ -191,7 +195,7 @@
 | `Terminal` | `Entity` | VT/ANSI 终端网格、回滚、搜索、选区与 PTY 输入桥接 |
 | `CodeEditor` | 预设工厂 | 返回配置好的 `Entity<TextArea>`，提供逐行语法着色 |
 | `CommandBar` | `Entity` | 命令输入、历史回溯、片段补全与管理 |
-| `DropZone` | `RenderOnce` | 接收操作系统外部文件拖放，并按扩展名分流 |
+| `DropZone` | `RenderOnce` | 接收操作系统外部路径拖放，支持扩展名 / 目录过滤、多选限制与接受 / 拒绝分流 |
 | `TitleBar` | `RenderOnce` | 自绘标题栏、窗口按钮与 Windows 原生命中区域 |
 
 ## 在其他项目中使用
@@ -306,7 +310,7 @@ cargo run --example gen_assets   # 重新生成演示视频 examples/assets/samp
   render 中 `.child(input.clone())`；读取用 `input.read(cx).text()`，
   写入用 `input.update(cx, |i, cx| i.set_text("…", window, cx))`。
   输入增强控件（TextArea / PasswordInput / SearchInput / NumberInput / TagInput /
-  Autocomplete / CommandPalette）同样是 `Entity`，创建与读写方式一致
+  Autocomplete / AsyncCombobox / CommandPalette）同样是 `Entity`，创建与读写方式一致
   （NumberInput 用 `value()` / `set_value()`，TagInput 用 `tags()`）。
 - **Slider 需要唯一 id**：`Slider::new("volume", value)`，同一窗口内不要重复。
 - **Scrollbar 绑定持久 ScrollHandle**：`Scrollbar::horizontal/vertical(id, handle)`，handle 须放在视图字段或 `window.use_keyed_state` 跨帧持久，并给滚动容器接 `.track_scroll(&handle)`（二者共享 offset，`set_offset` 才能真正驱动滚动，滚轮也会实时联动滑块）；同一窗口 id 不要重复。
