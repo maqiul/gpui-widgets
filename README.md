@@ -297,9 +297,9 @@ cargo run --example gen_assets   # 重新生成演示视频 examples/assets/samp
   单选额外支持 `.value(Option<usize>)` 空选中、`.allow_clear(true)` ✕ 清空（`on_clear` 为 2 参回调）、
   `.searchable(true)` 菜单顶部搜索框过滤选项。
 - **Modal / Drawer / ToastStack / ToastHost / NotificationStack / NotificationHost / NotificationCenter / Tour 的渲染位置**：放在根视图最后一个子元素、滚动容器之外；
-  **叠层弹窗/抽屉**：✕ 与遮罩的 element id 默认按标题派生，标题不同即互不干扰；
-  标题相同时必须给每层传彼此不同的 `.id(...)`，否则共享交互态会让内层 ✕ 点了没反应、外层反而进 active 态
-  （id 须跨帧稳定，勿用每帧自增计数器）；
+  **叠层弹窗/抽屉**：✕ 与遮罩的 element id 默认按标题派生，并追加帧内实例序号
+  （渲染顺序 = 叠放顺序）；标题相同或不同的多层都能各自关闭、Tab 只困在最上层，无需手工去重。
+  `.id(...)` 仍建议传，用于让派生 id 更可读；id 须跨帧稳定，勿用每帧自增计数器；
   Modal / Drawer 的 `on_close` 签名为 `Fn(&mut Window, &mut App)`（无事件参数），不适用 `cx.listener`，
   可用 `cx.entity()` 句柄在闭包内 `entity.update(cx, …)`；
   DropdownMenu 的 `MenuItem::on_click`、FloatButton 的 `on_click`、Popconfirm 的 `on_confirm` / `on_cancel`、

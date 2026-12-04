@@ -16,7 +16,7 @@ use gpui::{
 use crate::a11y::{self, Semantics};
 use crate::display::remote_image::decode_image_bytes;
 use crate::feedback::focus_scope::{
-    OverlayCloser, OverlayInitialFocus, focus_scope,
+    OverlayCloser, OverlayInitialFocus, focus_scope, overlay_instance_index,
 };
 use crate::{ImageView, RemoteImageCache, motion, theme};
 
@@ -92,6 +92,8 @@ pub struct ImagePreviewState {
     drag: Option<(Point<Pixels>, Point<Pixels>)>,
     open: bool,
     key: String,
+    /// 最近一次渲染的实例 key（`key` + 帧内实例序号）；关闭回调据此命中本层。
+    overlay_key: Option<String>,
     on_close: Rc<dyn Fn(&mut Window, &mut App)>,
     remote_cache: Option<Entity<RemoteImageCache>>,
 }
@@ -122,14 +124,16 @@ impl ImagePreviewState {
             drag: None,
             open: false,
             key: "image-preview".into(),
+            overlay_key: None,
             on_close,
             remote_cache: None,
         }
     }
 
-    /// 浮层实例 key；多个预览浮层需使用不同 key 才能各自独立管理焦点。
+    /// 浮层实例 key；同 id 叠层由帧内实例序号自动区分，无需宿主手工去重。
     pub fn set_id(&mut self, id: impl Into<String>) {
         self.key = id.into();
+        self.overlay_key = None;
     }
 
     /// 设置远程图片缓存；URL 图片旋转将直接复用其解码结果，避免重复下载。
@@ -189,7 +193,11 @@ impl ImagePreviewState {
 
     /// 关闭预览；会移除浮层焦点栈并恢复打开前的焦点。
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let closer = OverlayCloser::new(self.key.clone(), window);
+        let key = self
+            .overlay_key
+            .clone()
+            .unwrap_or_else(|| self.key.clone());
+        let closer = OverlayCloser::new(key, window);
         closer.callback()(window, cx);
     }
 
@@ -540,7 +548,13 @@ impl Render for ImagePreviewState {
         if !self.open || self.items.is_empty() {
             return div().into_any_element();
         }
-        let dismiss = OverlayCloser::new(self.key.clone(), window).callback();
+        let key = format!(
+            "{}-i{}",
+            self.key,
+            overlay_instance_index(&self.key, window, cx)
+        );
+        self.overlay_key = Some(key.clone());
+        let dismiss = OverlayCloser::new(key.clone(), window).callback();
         let item = &self.items[self.index];
         let alt = if item.alt.is_empty() {
             SharedString::from("图片")
@@ -600,7 +614,7 @@ impl Render for ImagePreviewState {
         let mut tools = div().flex().flex_row().items_center().gap_1();
         tools = tools
             .child(preview_button(
-                format!("{}-zoom-out", self.key),
+                format!("{}-zoom-out", key),
                 "−",
                 "缩小",
                 {
@@ -611,7 +625,7 @@ impl Render for ImagePreviewState {
                 },
             ))
             .child(preview_button(
-                format!("{}-zoom-reset", self.key),
+                format!("{}-zoom-reset", key),
                 zoom_label,
                 "重置缩放",
                 {
@@ -622,7 +636,7 @@ impl Render for ImagePreviewState {
                 },
             ))
             .child(preview_button(
-                format!("{}-zoom-in", self.key),
+                format!("{}-zoom-in", key),
                 "+",
                 "放大",
                 {
@@ -633,7 +647,7 @@ impl Render for ImagePreviewState {
                 },
             ))
             .child(preview_button(
-                format!("{}-rotate", self.key),
+                format!("{}-rotate", key),
                 "⟳",
                 "顺时针旋转 90°",
                 {
@@ -644,7 +658,7 @@ impl Render for ImagePreviewState {
                 },
             ))
             .child(preview_button(
-                format!("{}-close", self.key),
+                format!("{}-close", key),
                 "✕",
                 "关闭预览",
                 {
@@ -685,7 +699,7 @@ impl Render for ImagePreviewState {
                     .h(px(draw_h))
                     .child(
                         ImageView::new(source)
-                            .id(format!("{}-image-{}", self.key, self.index))
+                            .id(format!("{}-image-{}", key, self.index))
                             .alt(alt)
                             .fit_contain()
                             .size_full(),
@@ -700,7 +714,7 @@ impl Render for ImagePreviewState {
                 .justify_center()
                 .child(
                     ImageView::new(source)
-                        .id(format!("{}-image-{}", self.key, self.index))
+                        .id(format!("{}-image-{}", key, self.index))
                         .alt(alt)
                         .fit_contain()
                         .size_full(),
@@ -711,7 +725,7 @@ impl Render for ImagePreviewState {
         let measure = self.view.clone();
         let notify = cx.weak_entity();
         let viewport = div()
-            .id(ElementId::Name(format!("{}-viewport", self.key).into()))
+            .id(ElementId::Name(format!("{}-viewport", key).into()))
             .relative()
             .flex_1()
             .min_w(px(0.))
@@ -752,7 +766,7 @@ impl Render for ImagePreviewState {
         if total > 1 {
             middle = middle
                 .child(nav_button(
-                    format!("{}-previous", self.key),
+                    format!("{}-previous", key),
                     "‹",
                     "上一张",
                     true,
@@ -764,7 +778,7 @@ impl Render for ImagePreviewState {
                     },
                 ))
                 .child(nav_button(
-                    format!("{}-next", self.key),
+                    format!("{}-next", key),
                     "›",
                     "下一张",
                     false,
@@ -798,7 +812,7 @@ impl Render for ImagePreviewState {
             );
 
         let content = div()
-            .id(ElementId::Name(format!("{}-root", self.key).into()))
+            .id(ElementId::Name(format!("{}-root", key).into()))
             .relative()
             .size_full()
             .flex()
@@ -816,13 +830,13 @@ impl Render for ImagePreviewState {
             .child(footer);
 
         let content = motion::enter(
-            format!("{}-enter-{}", self.key, self.generation),
+            format!("{}-enter-{}", key, self.generation),
             content,
             |content, progress| content.opacity(progress),
         );
         let on_close = Some(self.on_close.clone());
         focus_scope(
-            self.key.clone(),
+            key,
             "图片预览",
             content,
             on_close,

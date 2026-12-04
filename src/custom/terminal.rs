@@ -343,6 +343,8 @@ pub struct Terminal {
     /// 行高倍数（相对 font_size）；None = 默认 CELL_H/FONT_SIZE 比例（零回归）
     line_height: Option<f32>,
     history: VecDeque<Line>,
+    /// 累计被 `max_history` 裁掉的历史行数；`write` 用调用前后的差值平移选区。
+    history_dropped: usize,
     screen: Vec<Line>,
     cur_row: usize,
     cur_col: usize,
@@ -425,6 +427,7 @@ impl Terminal {
             font_size: px(FONT_SIZE),
             line_height: None,
             history: VecDeque::new(),
+            history_dropped: 0,
             screen: (0..rows).map(|_| Line::blank(cols)).collect(),
             cur_row: 0,
             cur_col: 0,
@@ -578,11 +581,13 @@ impl Terminal {
     /// 口径与 `scroll_up` / `resize` 的裁剪一致。
     pub fn set_max_history(&mut self, n: usize, cx: &mut Context<Self>) {
         self.max_history = n;
-        let before = self.history.len();
+        let mut removed = 0;
         while self.history.len() > self.max_history {
             self.history.pop_front();
+            removed += 1;
         }
-        if self.history.len() != before {
+        self.history_dropped += removed;
+        if removed > 0 {
             // 裁掉的是最老的行，绝对行号整体前移：选区与匹配下标随之失效。
             self.set_sel(None);
             self.set_scroll_lines(self.scroll_offset.min(self.history.len()));
@@ -693,16 +698,43 @@ impl Terminal {
     // 公开 API
     // ------------------------------------------------------------------
 
-    /// 写入远端输出字节（VT/ANSI 解析）。会清除选区并回到底部。
+    /// 写入远端输出字节（VT/ANSI 解析）。
+    ///
+    /// 实时底部（`scroll_offset == 0`）跟随输出；用户翻阅回滚缓冲时视口锚定在
+    /// 当前顶部绝对行，新输出不会拽回底部，也不清除或漂移选区。
     pub fn write(&mut self, data: &[u8], cx: &mut Context<Self>) {
-        self.set_sel(None);
-        self.set_scroll_lines(0);
+        let live = self.scroll_offset == 0;
+        let view_top = terminal_view_top(self.combined_len(), self.rows, self.scroll_offset);
+        let dropped_before = self.history_dropped;
+
         // 有输出时光标常亮（xterm 同口径），避免刷屏期间光标随机消失。
         self.blink_on = true;
         for &b in data {
             self.feed(b);
         }
         self.clamp_cursor();
+
+        // history 触顶裁剪会让绝对行号整体前移；write 期间 history 可能同时
+        // 增长与裁剪，不能拿裁剪前后长度差判断，必须用累计裁剪计数。
+        // RIS（ESC c）会在 feed 中重置计数与整个缓冲：此时旧视口/选区已失效，
+        // 按「回到底部」处理。
+        let reset = self.history_dropped < dropped_before;
+        let removed = if reset {
+            0
+        } else {
+            self.history_dropped - dropped_before
+        };
+        if removed > 0 {
+            self.set_sel(terminal_trim_selection(self.sel, removed));
+        }
+
+        self.set_scroll_lines(terminal_reanchor_offset(
+            live || reset,
+            self.combined_len(),
+            self.rows,
+            view_top,
+            removed,
+        ));
         if !self.search.is_empty() {
             self.recompute_matches();
         }
@@ -717,6 +749,7 @@ impl Terminal {
     /// 清屏（保留回滚缓冲以外的当前屏清空，光标归零）。
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.history.clear();
+        self.history_dropped = 0;
         self.screen = (0..self.rows).map(|_| Line::blank(self.cols)).collect();
         self.cur_row = 0;
         self.cur_col = 0;
@@ -1017,6 +1050,7 @@ impl Terminal {
             self.history.pop_front();
             removed += 1;
         }
+        self.history_dropped += removed;
 
         self.cols = new_cols;
         let (cur_row, cur_col) = terminal_reflow_cursor(cursor, screen_start, self.rows, new_cols);
@@ -1083,6 +1117,7 @@ impl Terminal {
         }
         while self.history.len() > self.max_history {
             self.history.pop_front();
+            self.history_dropped += 1;
         }
         self.cols = cols;
         self.rows = rows;
@@ -1152,6 +1187,7 @@ impl Terminal {
 
     fn reset_state(&mut self) {
         self.history.clear();
+        self.history_dropped = 0;
         self.screen = (0..self.rows).map(|_| Line::blank(self.cols)).collect();
         self.cur_row = 0;
         self.cur_col = 0;
@@ -1295,6 +1331,7 @@ impl Terminal {
                 self.history.push_back(removed);
                 while self.history.len() > self.max_history {
                     self.history.pop_front();
+                    self.history_dropped += 1;
                 }
             }
         }
@@ -1517,6 +1554,9 @@ impl Terminal {
                     self.clear_row(r);
                 }
                 if mode == 3 {
+                    // 清回滚缓冲等同批量裁剪；计入累计删除数，write 才能清掉
+                    // 已失效的选区并把视口收回底部。
+                    self.history_dropped += self.history.len();
                     self.history.clear();
                 }
             }
@@ -2738,6 +2778,45 @@ fn terminal_lines_from_handle(offset_y: Pixels, cell_h: Pixels, history_lines: u
     history_lines.saturating_sub(from_top)
 }
 
+/// 视口顶部绝对行号（纯函数）：`scroll_offset` 是距底部行数，缓冲不足一屏时返回 0。
+fn terminal_view_top(combined_len: usize, rows: usize, scroll_offset: usize) -> usize {
+    combined_len.saturating_sub(rows.saturating_add(scroll_offset))
+}
+
+/// 视口顶部绝对行 → 距底部行数（纯函数）；`set_scroll_lines` 会再按 history 夹紧。
+fn terminal_scroll_from_view_top(combined_len: usize, rows: usize, view_top: usize) -> usize {
+    combined_len.saturating_sub(rows.saturating_add(view_top))
+}
+
+/// `write` 后的距底部行数（纯函数）：实时底部继续跟随（恒 0）；
+/// 翻阅状态把原顶部绝对行（扣除 history 裁剪）贴回顶部。
+fn terminal_reanchor_offset(
+    live: bool,
+    combined_len: usize,
+    rows: usize,
+    view_top: usize,
+    removed: usize,
+) -> usize {
+    if live {
+        0
+    } else {
+        terminal_scroll_from_view_top(combined_len, rows, view_top.saturating_sub(removed))
+    }
+}
+
+/// history 裁掉 `removed` 行后平移选区（纯函数）：任一端落入被裁区间即整体清除，
+/// 否则两端同时前移，保持原本框住的文本范围。
+fn terminal_trim_selection(sel: Option<(Pos, Pos)>, removed: usize) -> Option<(Pos, Pos)> {
+    let (a, b) = sel?;
+    if removed == 0 {
+        return sel;
+    }
+    if a.0 < removed || b.0 < removed {
+        return None;
+    }
+    Some(((a.0 - removed, a.1), (b.0 - removed, b.1)))
+}
+
 /// 取末尾 max(1, max_lines) 行、每行去尾空白、掐掉首尾空行后拼接（纯函数）。
 /// 行内容已由调用方从网格取出；窗口不足时全取，空输入返回空串。
 pub fn tail_join(lines: &[String], max_lines: usize) -> String {
@@ -2935,8 +3014,9 @@ mod tests {
         Cell, ImeComposition, Line, TermColor, map_reflow_pos, reflow_lines, terminal_fit_gate,
         terminal_handle_y, terminal_ime_clamp_range, terminal_ime_columns_for_utf16,
         terminal_ime_text_for_range, terminal_ime_utf16_for_column, terminal_ime_utf16_len,
-        terminal_ime_utf16_to_byte, terminal_lines_from_handle, terminal_reflow_cursor,
-        terminal_resize_cursor_row, terminal_resize_viewport,
+        terminal_ime_utf16_to_byte, terminal_lines_from_handle, terminal_reanchor_offset,
+        terminal_reflow_cursor, terminal_resize_cursor_row, terminal_resize_viewport,
+        terminal_scroll_from_view_top, terminal_trim_selection, terminal_view_top,
     };
     use gpui::px;
 
@@ -3062,6 +3142,88 @@ mod tests {
     fn terminal_direction_bad_cell_height_returns_bottom() {
         assert_eq!(terminal_lines_from_handle(px(-180.), px(0.), 10), 0);
         assert_eq!(terminal_lines_from_handle(px(-180.), px(-18.), 10), 0);
+    }
+
+    #[test]
+    fn terminal_view_top_maps_offset_from_bottom() {
+        assert_eq!(terminal_view_top(100, 10, 0), 90);
+        assert_eq!(terminal_view_top(100, 10, 30), 60);
+        assert_eq!(terminal_view_top(100, 10, 90), 0);
+        // 缓冲不足一屏：顶行贴 0
+        assert_eq!(terminal_view_top(5, 10, 0), 0);
+        assert_eq!(terminal_view_top(0, 10, 0), 0);
+    }
+
+    #[test]
+    fn terminal_view_top_roundtrips_scroll_offset() {
+        for offset in 0..=90 {
+            let top = terminal_view_top(100, 10, offset);
+            assert_eq!(terminal_scroll_from_view_top(100, 10, top), offset);
+        }
+    }
+
+    #[test]
+    fn terminal_view_top_anchors_top_line_when_output_grows() {
+        // 用户距底 30 行（顶部绝对行 60）；新增 10 行后同一行仍在顶部，距底变 40
+        let top = terminal_view_top(100, 10, 30);
+        assert_eq!(top, 60);
+        assert_eq!(terminal_scroll_from_view_top(110, 10, top), 40);
+    }
+
+    #[test]
+    fn terminal_view_top_shifts_anchor_when_history_trims() {
+        // 顶部行 60，history 裁掉 5 行后该行绝对号变 55，继续贴顶
+        let top = terminal_view_top(100, 10, 30).saturating_sub(5);
+        assert_eq!(top, 55);
+        assert_eq!(terminal_scroll_from_view_top(110, 10, top), 45);
+    }
+
+    #[test]
+    fn terminal_reanchor_keeps_live_at_bottom() {
+        // 实时底部：无论新增多少行、是否裁剪，都继续跟随（距底恒 0）
+        assert_eq!(terminal_reanchor_offset(true, 110, 10, 90, 0), 0);
+        assert_eq!(terminal_reanchor_offset(true, 110, 10, 90, 5), 0);
+        assert_eq!(terminal_reanchor_offset(true, 5, 10, 0, 0), 0);
+    }
+
+    #[test]
+    fn terminal_reanchor_scrolled_view_stays_on_same_top_line() {
+        let top = terminal_view_top(100, 10, 30);
+        assert_eq!(terminal_reanchor_offset(false, 110, 10, top, 0), 40);
+        assert_eq!(terminal_reanchor_offset(false, 110, 10, top, 5), 45);
+    }
+
+    #[test]
+    fn terminal_reanchor_top_clamps_when_history_trim_passes_view() {
+        let top = terminal_view_top(100, 10, 95);
+        assert_eq!(top, 0);
+        assert_eq!(terminal_reanchor_offset(false, 110, 10, top, 8), 110 - 10);
+    }
+
+    #[test]
+    fn terminal_trim_selection_keeps_fully_visible_range() {
+        let sel = Some(((10, 2), (12, 4)));
+        assert_eq!(terminal_trim_selection(sel, 0), sel);
+        assert_eq!(
+            terminal_trim_selection(sel, 5),
+            Some(((5, 2), (7, 4)))
+        );
+    }
+
+    #[test]
+    fn terminal_trim_selection_clears_when_either_end_trimmed() {
+        let sel = Some(((10, 2), (12, 4)));
+        assert_eq!(terminal_trim_selection(sel, 11), None);
+        assert_eq!(terminal_trim_selection(sel, 13), None);
+        assert_eq!(terminal_trim_selection(None, 3), None);
+    }
+
+    #[test]
+    fn terminal_trim_selection_ignores_anchor_order() {
+        // 选区两端可能反向（头部在锚点之前），任一端被裁都整体清除
+        let sel = Some(((12, 0), (10, 3)));
+        assert_eq!(terminal_trim_selection(sel, 5), Some(((7, 0), (5, 3))));
+        assert_eq!(terminal_trim_selection(sel, 11), None);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::a11y::{self, Semantics};
 use crate::feedback::focus_scope::{
-    OverlayCloser, OverlayInitialFocus, RenderOnceElement, focus_scope,
+    OverlayCloser, OverlayInitialFocus, RenderOnceElement, focus_scope, overlay_instance_index,
 };
 use crate::{
     motion, theme,
@@ -72,14 +72,13 @@ impl Modal {
 
     /// 实例唯一 id，用于派生关闭钮与遮罩的 element id。
     ///
-    /// 不传则回退**标题**（`modal-close-{title}` / `modal-backdrop-{title}`），
-    /// 因此标题不同的叠层弹窗天然互不干扰。gpui 的 `GlobalElementId` 是祖先 id 栈，
-    /// 固定 id 会让两层弹窗的 ✕ 共用 `pending_mouse_down` / `clicked_state`：
-    /// 外层 capture 先跑并清掉共享 pending，内层 ✕ 点了没反应、外层反而进 active 态。
+    /// 不传则回退**标题**（`modal-close-{key}-i{n}` / `modal-backdrop-{key}-i{n}`）。
+    /// 叠层弹窗即使标题相同也不会串层：每帧按渲染顺序（= 叠放顺序）给同 key
+    /// 实例分配稳定序号 `n`，Esc / ✕ / 遮罩各关各层，Tab 只困在最上层。
+    /// 显式 id 仍建议传：id 变更后旧层元素状态无需等待一帧再重绑。
     ///
-    /// **标题相同的叠层弹窗必须用本旋钮传入彼此不同的 id。**
-    /// id 必须**跨帧稳定**：Modal 是值组件、宿主每帧重建，自增计数器会让
-    /// MouseDown 写入的状态在下一帧换 id 后丢失，点击彻底失效。
+    /// id 必须**跨帧稳定**：Modal 是值组件、宿主每帧重建，不要在 id 里放
+    /// 自增计数器，否则 MouseDown 写入的状态在下一帧换 id 后丢失，点击彻底失效。
     pub fn id(mut self, id: impl Into<SharedString>) -> Self {
         self.id = Some(id.into());
         self
@@ -135,12 +134,13 @@ impl Modal {
     }
 }
 
-/// 派生关闭钮与遮罩的 element id（纯函数）：实例 id 优先，未传则回退标题。
-fn element_ids(id: Option<&str>, title: &str) -> (String, String) {
+/// 派生关闭钮与遮罩的 element id（纯函数）：实例 id 优先，未传则回退标题；
+/// `index` 区分同标题同帧叠层的多个实例（渲染顺序 = 叠放顺序）。
+fn element_ids(id: Option<&str>, title: &str, index: usize) -> (String, String) {
     let key = id.unwrap_or(title);
     (
-        format!("modal-close-{key}"),
-        format!("modal-backdrop-{key}"),
+        format!("modal-close-{key}-i{index}"),
+        format!("modal-backdrop-{key}-i{index}"),
     )
 }
 
@@ -172,11 +172,10 @@ impl RenderOnce for Modal {
         let (shadow, title_weight) =
             theme::with(|t| (t.shadow_secondary.0.clone(), t.font_weight_strong));
         let on_close = self.on_close.clone();
-        let (close_id, backdrop_id) = element_ids(self.id.as_deref(), &self.title);
-        let dialog_id = format!(
-            "modal-dialog-{}",
-            self.id.as_deref().unwrap_or(self.title.as_ref())
-        );
+        let key = self.id.as_deref().unwrap_or(self.title.as_ref());
+        let instance = overlay_instance_index(key, window, cx);
+        let (close_id, backdrop_id) = element_ids(self.id.as_deref(), &self.title, instance);
+        let dialog_id = format!("modal-dialog-{key}-i{instance}");
         let dialog_semantics = Semantics::new(Role::Dialog, self.title.clone())
             .id(dialog_id.clone())
             .focusable(true);
@@ -311,61 +310,58 @@ mod tests {
 
     #[test]
     fn modal_id_default_derives_from_title() {
-        let (close, backdrop) = element_ids(None, "编辑连接");
-        assert_eq!(close, "modal-close-编辑连接");
-        assert_eq!(backdrop, "modal-backdrop-编辑连接");
+        let (close, backdrop) = element_ids(None, "编辑连接", 0);
+        assert_eq!(close, "modal-close-编辑连接-i0");
+        assert_eq!(backdrop, "modal-backdrop-编辑连接-i0");
     }
 
     #[test]
     fn modal_id_explicit_overrides_title() {
-        let (close, backdrop) = element_ids(Some("conn-edit-7"), "编辑连接");
-        assert_eq!(close, "modal-close-conn-edit-7");
-        assert_eq!(backdrop, "modal-backdrop-conn-edit-7");
+        let (close, backdrop) = element_ids(Some("conn-edit-7"), "编辑连接", 0);
+        assert_eq!(close, "modal-close-conn-edit-7-i0");
+        assert_eq!(backdrop, "modal-backdrop-conn-edit-7-i0");
     }
 
     #[test]
     fn modal_id_stable_across_repeated_calls() {
         // 值组件每帧重建：同输入必须同输出，否则 MouseDown 写的 pending 到 MouseUp 就丢了
         for _ in 0..3 {
-            assert_eq!(element_ids(None, "确认"), element_ids(None, "确认"));
             assert_eq!(
-                element_ids(Some("k"), "确认"),
-                element_ids(Some("k"), "确认")
+                element_ids(None, "确认", 0),
+                element_ids(None, "确认", 0)
             );
         }
     }
 
     #[test]
+    fn modal_id_same_title_instances_do_not_collide() {
+        // 同标题叠层（连接管理器 + 编辑连接改写后场景）：实例序号区分两层
+        let lower = element_ids(None, "确认", 0);
+        let upper = element_ids(None, "确认", 1);
+        assert_ne!(lower.0, upper.0);
+        assert_ne!(lower.1, upper.1);
+    }
+
+    #[test]
     fn modal_id_distinct_titles_do_not_collide() {
-        // 叠层弹窗（连接管理器 + 编辑连接）：这是本轮要修的场景
-        let outer = element_ids(None, "连接管理器");
-        let inner = element_ids(None, "编辑连接");
+        let outer = element_ids(None, "连接管理器", 0);
+        let inner = element_ids(None, "编辑连接", 0);
         assert_ne!(outer.0, inner.0);
         assert_ne!(outer.1, inner.1);
     }
 
     #[test]
     fn modal_id_close_and_backdrop_share_key() {
-        let (close, backdrop) = element_ids(Some("k"), "标题");
-        assert_eq!(close.strip_prefix("modal-close-"), Some("k"));
-        assert_eq!(backdrop.strip_prefix("modal-backdrop-"), Some("k"));
+        let (close, backdrop) = element_ids(Some("k"), "标题", 2);
+        assert_eq!(close, "modal-close-k-i2");
+        assert_eq!(backdrop, "modal-backdrop-k-i2");
         assert_ne!(close, backdrop);
     }
 
     #[test]
-    fn modal_id_same_title_still_collides() {
-        // 已知限制：同标题叠层必须由宿主传 .id()，派生函数无法凭空区分
-        assert_eq!(element_ids(None, "确认"), element_ids(None, "确认"));
-        assert_ne!(
-            element_ids(Some("a"), "确认"),
-            element_ids(Some("b"), "确认")
-        );
-    }
-
-    #[test]
     fn modal_id_empty_title_keeps_prefix() {
-        let (close, backdrop) = element_ids(None, "");
-        assert_eq!(close, "modal-close-");
-        assert_eq!(backdrop, "modal-backdrop-");
+        let (close, backdrop) = element_ids(None, "", 0);
+        assert_eq!(close, "modal-close--i0");
+        assert_eq!(backdrop, "modal-backdrop--i0");
     }
 }

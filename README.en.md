@@ -295,8 +295,9 @@ cargo run --example gen_assets   # Regenerate the demo video examples/assets/sam
   Single selection additionally supports a null selection via `.value(Option<usize>)`, ✕ clearing via `.allow_clear(true)` (`on_clear` is a 2-argument callback),
   and option filtering through a search box at the top of the menu via `.searchable(true)`.
 - **Render location for Modal / Drawer / ToastStack / ToastHost / NotificationStack / NotificationHost / NotificationCenter / Tour**: place them as the last child of the root view, outside the scrolling container;
-  **stacked dialogs/drawers**: element ids for ✕ and the overlay are derived from the title by default, so different titles do not interfere with one another;
-  when titles are identical, each layer must receive a distinct `.id(...)`, otherwise shared interaction state can make the inner ✕ unresponsive while the outer layer enters the active state
+  **stacked dialogs/drawers**: element ids for ✕ and the overlay are derived from the title plus a
+  per-frame instance index (render order = stacking order), so same-title layers each close and trap focus
+  independently with no manual de-duplication; passing `.id(...)` is still recommended for readable ids
   (ids must remain stable across frames; do not use a counter incremented every frame);
   the `on_close` signature for Modal / Drawer is `Fn(&mut Window, &mut App)` (no event argument), so `cx.listener` does not apply;
   use a `cx.entity()` handle and `entity.update(cx, …)` inside the closure;

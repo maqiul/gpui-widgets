@@ -14,7 +14,10 @@ use crate::theme::metric::{DrawerMetric, drawer_style};
 use crate::{
     a11y::{self, Semantics},
     controls::scrollbar::VerticalScroll,
-    feedback::focus_scope::{OverlayCloser, OverlayInitialFocus, RenderOnceElement, focus_scope},
+    feedback::focus_scope::{
+        OverlayCloser, OverlayInitialFocus, RenderOnceElement, focus_scope,
+        overlay_instance_index,
+    },
     motion, theme,
 };
 
@@ -75,13 +78,11 @@ impl Drawer {
 
     /// 实例唯一 id，用于派生关闭钮、滚动正文与遮罩的 element id。
     ///
-    /// 不传则回退**标题**（`drawer-close-{title}` / `drawer-body-{title}` /
-    /// `drawer-backdrop-{title}`），因此标题不同的叠层抽屉天然互不干扰。
-    /// gpui 的 `GlobalElementId` 是祖先 id 栈，固定 id 会让两层抽屉的 ✕ 共用
-    /// `pending_mouse_down` / `clicked_state`（外层 capture 先清掉共享 pending ⇒ 内层 ✕ 失效），
-    /// 正文滚动位置也会互相串。
+    /// 不传则回退**标题**（`drawer-close-{key}-i{n}` / `drawer-body-{key}-i{n}` /
+    /// `drawer-backdrop-{key}-i{n}`）。叠层抽屉即使标题相同也不会串层：每帧按渲染
+    /// 顺序（= 叠放顺序）给同 key 实例分配稳定序号，✕ / 遮罩各关各层，正文滚动位置独立。
+    /// 显式 id 仍建议传，便于宿主辨识派生 id。
     ///
-    /// **标题相同的叠层抽屉必须用本旋钮传入彼此不同的 id。**
     /// id 必须**跨帧稳定**：Drawer 是值组件、宿主每帧重建，自增计数器会让
     /// MouseDown 写入的状态在下一帧换 id 后丢失，点击彻底失效。
     pub fn id(mut self, id: impl Into<SharedString>) -> Self {
@@ -138,13 +139,14 @@ impl Drawer {
     }
 }
 
-/// 派生关闭钮、滚动正文与遮罩的 element id（纯函数）：实例 id 优先，未传则回退标题。
-fn element_ids(id: Option<&str>, title: &str) -> (String, String, String) {
+/// 派生关闭钮、滚动正文与遮罩的 element id（纯函数）：实例 id 优先，未传则回退标题；
+/// `index` 区分同标题同帧叠层的多个实例（渲染顺序 = 叠放顺序）。
+fn element_ids(id: Option<&str>, title: &str, index: usize) -> (String, String, String) {
     let key = id.unwrap_or(title);
     (
-        format!("drawer-close-{key}"),
-        format!("drawer-body-{key}"),
-        format!("drawer-backdrop-{key}"),
+        format!("drawer-close-{key}-i{index}"),
+        format!("drawer-body-{key}-i{index}"),
+        format!("drawer-backdrop-{key}-i{index}"),
     )
 }
 
@@ -171,11 +173,10 @@ impl RenderOnce for Drawer {
         let (shadow, title_weight) =
             theme::with(|t| (t.shadow_secondary.0.clone(), t.font_weight_strong));
         let on_close = self.on_close.clone();
-        let (close_id, body_id, backdrop_id) = element_ids(self.id.as_deref(), &self.title);
-        let dialog_id = format!(
-            "drawer-dialog-{}",
-            self.id.as_deref().unwrap_or(self.title.as_ref())
-        );
+        let key = self.id.as_deref().unwrap_or(self.title.as_ref());
+        let instance = overlay_instance_index(key, window, cx);
+        let (close_id, body_id, backdrop_id) = element_ids(self.id.as_deref(), &self.title, instance);
+        let dialog_id = format!("drawer-dialog-{key}-i{instance}");
         let dialog_semantics = Semantics::new(Role::Dialog, self.title.clone())
             .id(dialog_id.clone())
             .focusable(true);
@@ -331,35 +332,34 @@ mod tests {
 
     #[test]
     fn drawer_id_default_derives_from_title() {
-        let (close, body, backdrop) = element_ids(None, "传输列表");
-        assert_eq!(close, "drawer-close-传输列表");
-        assert_eq!(body, "drawer-body-传输列表");
-        assert_eq!(backdrop, "drawer-backdrop-传输列表");
+        let (close, body, backdrop) = element_ids(None, "传输列表", 0);
+        assert_eq!(close, "drawer-close-传输列表-i0");
+        assert_eq!(body, "drawer-body-传输列表-i0");
+        assert_eq!(backdrop, "drawer-backdrop-传输列表-i0");
     }
 
     #[test]
     fn drawer_id_explicit_overrides_title() {
-        let (close, body, backdrop) = element_ids(Some("sftp-3"), "传输列表");
-        assert_eq!(close, "drawer-close-sftp-3");
-        assert_eq!(body, "drawer-body-sftp-3");
-        assert_eq!(backdrop, "drawer-backdrop-sftp-3");
+        let (close, body, backdrop) = element_ids(Some("sftp-3"), "传输列表", 0);
+        assert_eq!(close, "drawer-close-sftp-3-i0");
+        assert_eq!(body, "drawer-body-sftp-3-i0");
+        assert_eq!(backdrop, "drawer-backdrop-sftp-3-i0");
     }
 
     #[test]
     fn drawer_id_stable_across_repeated_calls() {
         for _ in 0..3 {
-            assert_eq!(element_ids(None, "详情"), element_ids(None, "详情"));
             assert_eq!(
-                element_ids(Some("k"), "详情"),
-                element_ids(Some("k"), "详情")
+                element_ids(None, "详情", 0),
+                element_ids(None, "详情", 0)
             );
         }
     }
 
     #[test]
     fn drawer_id_distinct_titles_do_not_collide() {
-        let outer = element_ids(None, "连接管理器");
-        let inner = element_ids(None, "编辑连接");
+        let outer = element_ids(None, "连接管理器", 0);
+        let inner = element_ids(None, "编辑连接", 0);
         assert_ne!(outer.0, inner.0);
         assert_ne!(outer.1, inner.1);
         assert_ne!(outer.2, inner.2);
@@ -367,10 +367,10 @@ mod tests {
 
     #[test]
     fn drawer_id_three_ids_share_key_and_differ() {
-        let (close, body, backdrop) = element_ids(Some("k"), "标题");
-        assert_eq!(close.strip_prefix("drawer-close-"), Some("k"));
-        assert_eq!(body.strip_prefix("drawer-body-"), Some("k"));
-        assert_eq!(backdrop.strip_prefix("drawer-backdrop-"), Some("k"));
+        let (close, body, backdrop) = element_ids(Some("k"), "标题", 2);
+        assert_eq!(close, "drawer-close-k-i2");
+        assert_eq!(body, "drawer-body-k-i2");
+        assert_eq!(backdrop, "drawer-backdrop-k-i2");
         assert_ne!(close, body);
         assert_ne!(body, backdrop);
         assert_ne!(close, backdrop);
@@ -379,15 +379,15 @@ mod tests {
     #[test]
     fn drawer_id_body_unique_per_instance() {
         // 滚动正文 id 也须唯一，否则叠层抽屉共享滚动位置
-        assert_ne!(element_ids(None, "甲").1, element_ids(None, "乙").1);
+        assert_ne!(element_ids(None, "甲", 0).1, element_ids(None, "乙", 0).1);
     }
 
     #[test]
-    fn drawer_id_same_title_still_collides() {
-        assert_eq!(element_ids(None, "详情"), element_ids(None, "详情"));
-        assert_ne!(
-            element_ids(Some("a"), "详情"),
-            element_ids(Some("b"), "详情")
-        );
+    fn drawer_id_same_title_instances_do_not_collide() {
+        let lower = element_ids(None, "详情", 0);
+        let upper = element_ids(None, "详情", 1);
+        assert_ne!(lower.0, upper.0);
+        assert_ne!(lower.1, upper.1);
+        assert_ne!(lower.2, upper.2);
     }
 }

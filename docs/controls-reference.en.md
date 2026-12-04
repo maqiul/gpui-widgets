@@ -1775,7 +1775,7 @@ A backdrop + centered card. **Controlled component**.
 - **Creation**: `Modal::new(title)`.
 - **Properties**: `width(px)`: card width; `closable()`: ✕ close button; `mask_closable()`: close on backdrop click; `keyboard_closable()`: Escape close (default `true`); `initial_focus(OverlayInitialFocus)`: initial focus; `footer(el)`: action area.
 - **Initial focus**: `OverlayInitialFocus::First` (default), `Last`, or `Handle(FocusHandle)`; a handle outside the current overlay falls back to the scope.
-- **Focus management**: focus enters the overlay on open; Tab / Shift+Tab stay inside; Escape and backdrop / ✕ close only the top overlay; focus returns to the opener on close.
+- **Focus management**: focus enters the overlay on open; Tab / Shift+Tab stay inside; Escape and backdrop / ✕ close only the top overlay; focus returns to the opener on close. Same-title layers can coexist, each firing its own `on_close`, with no manual id assignment.
 - **Callback**: `on_close(&mut Window, &mut App)` (**2 arguments**).
 - **Caveat**: **must be rendered outside the scroll container** (as the last child of the root view), and the root view needs `.relative()`; the host controls visibility by conditional rendering.
 

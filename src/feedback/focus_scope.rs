@@ -1,4 +1,7 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, FocusHandle, Global, IntoElement,
@@ -131,11 +134,39 @@ struct Entry {
 struct Coordinator {
     stacks: HashMap<WindowId, Vec<Entry>>,
     sessions: HashMap<(WindowId, String), WeakEntity<Session>>,
+    /// 每窗口每 key 本帧已取过的实例序号；渲染顺序 = 叠放顺序。
+    instance_cursors: HashMap<(WindowId, String), usize>,
+    /// 上一帧绘制过浮层的窗口；下一帧首次取序号时据此清空游标。
+    painted_windows: HashSet<WindowId>,
     next_generation: u64,
     _interceptor: Option<Subscription>,
 }
 
 impl Global for Coordinator {}
+
+/// 同窗口同 key 浮层的实例序号（纯计数，渲染顺序 = 叠放顺序）。
+///
+/// 值组件每帧重建、且允许同标题叠层：element id 与 focus session 都必须带上
+/// 实例序号，否则两层共用同一个 Session / element state，Esc、✕、遮罩与 Tab
+/// 全部落到最后渲染的一层。序号靠「上一帧 paint 后清空游标」做到跨帧稳定；
+/// 栈顶先关（LIFO）不会改变下层序号。
+pub(crate) fn overlay_instance_index(key: &str, window: &Window, cx: &mut App) -> usize {
+    install_interceptor(cx);
+    let window_id = window.window_handle().window_id();
+    let coordinator = cx.global_mut::<Coordinator>();
+    if coordinator.painted_windows.remove(&window_id) {
+        coordinator
+            .instance_cursors
+            .retain(|(painted_window, _), _| *painted_window != window_id);
+    }
+    let cursor = coordinator
+        .instance_cursors
+        .entry((window_id, key.to_owned()))
+        .or_insert(0);
+    let index = *cursor;
+    *cursor += 1;
+    index
+}
 
 struct Session {
     key: String,
@@ -622,9 +653,15 @@ impl Element for FocusActivation {
         _bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,
-        _window: &mut Window,
-        _cx: &mut App,
+        window: &mut Window,
+        cx: &mut App,
     ) {
+        // layout 早于 paint 完成，下一帧首个 overlay_instance_index 据此重置游标；
+        // 不请求额外帧，静止时零开销。
+        let window_id = window.window_handle().window_id();
+        cx.global_mut::<Coordinator>()
+            .painted_windows
+            .insert(window_id);
     }
 }
 

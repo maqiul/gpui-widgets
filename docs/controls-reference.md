@@ -1770,7 +1770,7 @@ Alert::new("操作成功").success().description("数据已保存。")
 - **创建**：`Modal::new(title)`。
 - **属性**：`width(px)` 卡片宽度；`closable()` ✕ 关闭；`mask_closable()` 点遮罩关闭；`keyboard_closable()` Esc 关闭（默认 true）；`initial_focus(OverlayInitialFocus)` 初始焦点；`footer(el)` 操作区。
 - **初始焦点**：`OverlayInitialFocus::First`（默认）、`Last` 或 `Handle(FocusHandle)`；固定句柄不在当前浮层内时回退到 scope。
-- **焦点治理**：打开后焦点进入浮层，Tab / Shift+Tab 在浮层内循环；Esc 与遮罩 / ✕ 只关闭最上层浮层，关闭后恢复打开前焦点。
+- **焦点治理**：打开后焦点进入浮层，Tab / Shift+Tab 在浮层内循环；Esc 与遮罩 / ✕ 只关闭最上层浮层，关闭后恢复打开前焦点。同标题叠层可共存，各层 `on_close` 独立触发，无需手工分配 id。
 - **回调**：`on_close(&mut Window, &mut App)`（**2 参**）。
 - **注意**：**须在滚动容器之外渲染**（放根视图最后一个子元素），根视图需 `.relative()`；显隐由宿主按条件渲染控制。
 
