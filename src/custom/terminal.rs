@@ -150,15 +150,6 @@ fn terminal_ime_utf16_for_column(text: &str, column: usize) -> usize {
     utf16_offset
 }
 
-/// 字符键会先走 `WM_KEYDOWN`（本控件的可打印分支），平台随后经文本输入路径
-/// （Windows `WM_CHAR`、X11/macOS 的 key_char 投递）再给一次同一文本。
-/// 若与上一次 keydown 刚发出的相同则属重复：消费待处理项并返回 true，不再二次发送。
-fn terminal_take_duplicate_text(pending: &mut Option<String>, text: &str) -> bool {
-    let duplicate = pending.as_deref() == Some(text);
-    *pending = None;
-    duplicate
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TermColor {
     Default,
@@ -384,9 +375,6 @@ pub struct Terminal {
     selecting: bool,
     /// 平台 IME 预编辑；仅保存文本与 UTF-16 选中范围，不进入 PTY/网格。
     composition: Option<ImeComposition>,
-    /// 上一次可打印 keydown 已发送的文本；平台随后经 `replace_text_in_range`
-    /// 投递同一字符（Windows WM_CHAR、X11/macOS 文本路径）时靠它消费掉重复。
-    pending_keydown_text: Option<String>,
     /// 最近一帧满足聚焦、实时底部且光标可见条件时的输入几何。
     last_input_bounds: Option<Bounds<Pixels>>,
     last_input_origin: Option<Point<Pixels>>,
@@ -468,7 +456,6 @@ impl Terminal {
             sel: None,
             selecting: false,
             composition: None,
-            pending_keydown_text: None,
             last_input_bounds: None,
             last_input_origin: None,
             last_cell_w: px(0.),
@@ -1796,8 +1783,6 @@ impl Terminal {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // 上一键的待消费文本只对紧随其后的平台文本投递有效，任何新 keydown 先作废。
-        self.pending_keydown_text = None;
         let k = &ev.keystroke;
         let mods = k.modifiers;
         let key = k.key.as_str();
@@ -1872,8 +1857,7 @@ impl Terminal {
                 key,
                 "up" | "down" | "left" | "right" | "pageup" | "pagedown"
             );
-            let printable = !mods.control && !mods.alt && (key == "space" || k.key_char.is_some());
-            if candidate_navigation || printable {
+            if candidate_navigation {
                 return;
             }
         }
@@ -1893,7 +1877,6 @@ impl Terminal {
             "pagedown" => Some(vec![0x1b, b'[', b'6', b'~']),
             "delete" => Some(vec![0x1b, b'[', b'3', b'~']),
             "insert" => Some(vec![0x1b, b'[', b'2', b'~']),
-            "space" => Some(vec![b' ']),
             _ => None,
         };
         if let Some(s) = seq {
@@ -1917,16 +1900,13 @@ impl Terminal {
             }
         }
 
-        // 可打印字符。
-        if !mods.control && !mods.alt {
-            if let Some(ch) = k.key_char.as_deref() {
-                self.pending_keydown_text = Some(ch.to_owned());
-                self.emit(ch.as_bytes(), window, cx);
-                return;
-            }
-        }
+        // 可打印字符（含空格）**不在这里发**：四个平台的文本投递都排在 keydown 之后
+        // （Windows WM_CHAR、X11/Wayland 的 key_char、macOS insertText），这里再发就是双份，
+        // 且中文输入法的首字母会在 composition 之前漏出去。文本统一走 replace_text_in_range。
 
-        // Alt+键 → ESC 前缀。
+        // Alt+键 → ESC 前缀。X11/Wayland 的文本投递要求修饰键 ⊆ shift，Alt 组合不投，
+        // Windows 的 WM_SYSKEYDOWN 平台层根本没接 ⇒ 这条只在 X11/Wayland 有事件；
+        // macOS 的 option 字符由 replace_text_in_range 的 Alt 守卫丢掉（Alt 统一按 Meta 处理）。
         if mods.alt {
             if let Some(ch) = k.key_char.as_deref() {
                 let mut v = vec![0x1b];
@@ -1992,13 +1972,16 @@ impl EntityInputHandler for Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 终端没有可编辑网格 range；平台提交的最终文本整体写入现有输入通道。
+        // 终端没有可编辑网格 range；平台投递的文本是本控件唯一的字符输入入口。
         self.composition = None;
-        if terminal_take_duplicate_text(&mut self.pending_keydown_text, text) {
-            cx.notify();
-            return;
-        }
-        if !text.is_empty() {
+        let mods = window.modifiers();
+        // Alt 组合键的 ESC 前缀由 `on_key_down` 负责。macOS 的 `insertText:` 会额外投递
+        // option 字符（Option+3 → £），丢掉它，让四端统一按「Alt = Meta」处理。
+        let alt_as_meta = mods.alt && !mods.control;
+        // 纯控制串（Enter / Tab / Backspace / Esc）由 keydown 的转义序列负责；
+        // 部分平台会把它们当文本再投一次，丢掉即不双发。含可打印字符的提交照常写出。
+        let only_control = text.chars().all(char::is_control);
+        if !text.is_empty() && !alt_as_meta && !only_control {
             self.emit(text.as_bytes(), window, cx);
         }
         cx.notify();
@@ -2247,19 +2230,22 @@ impl Element for TerminalElement {
         let left = bounds.left();
         let top = bounds.top();
 
-        // 只在可输入位置安装平台 IME handler；滚动离开实时底部/隐藏光标时不接管文本输入。
-        if snap.focused && snap.live && snap.cursor_visible {
+        // 平台投递是唯一的文本入口，所以只要聚焦就安装 handler：翻阅滚动、隐藏光标
+        // （如 sudo 密码提示）时也必须收得到字符。候选框定位仍按实时底部 + 光标可见给出。
+        if snap.focused {
             let focus_handle = self.terminal.read(cx).focus_handle.clone();
-            let origin = point(
-                left + cell_w * snap.cur_col as f32,
-                top + cell_h * snap.cur_row as f32,
-            );
-            self.terminal.update(cx, |terminal, _| {
-                terminal.last_input_bounds = Some(bounds);
-                terminal.last_input_origin = Some(origin);
-                terminal.last_cell_w = cell_w;
-                terminal.last_cell_h = cell_h;
-            });
+            if snap.live && snap.cursor_visible {
+                let origin = point(
+                    left + cell_w * snap.cur_col as f32,
+                    top + cell_h * snap.cur_row as f32,
+                );
+                self.terminal.update(cx, |terminal, _| {
+                    terminal.last_input_bounds = Some(bounds);
+                    terminal.last_input_origin = Some(origin);
+                    terminal.last_cell_w = cell_w;
+                    terminal.last_cell_h = cell_h;
+                });
+            }
             window.handle_input(
                 &focus_handle,
                 ElementInputHandler::new(bounds, self.terminal.clone()),
@@ -3038,7 +3024,6 @@ mod tests {
         terminal_reflow_cursor, terminal_resize_cursor_row, terminal_resize_viewport,
         terminal_scroll_from_view_top, terminal_trim_selection, terminal_view_top,
     };
-    use super::terminal_take_duplicate_text;
     use gpui::px;
 
     #[test]
@@ -3245,22 +3230,6 @@ mod tests {
         let sel = Some(((12, 0), (10, 3)));
         assert_eq!(terminal_trim_selection(sel, 5), Some(((7, 0), (5, 3))));
         assert_eq!(terminal_trim_selection(sel, 11), None);
-    }
-
-    #[test]
-    fn terminal_duplicate_text_consumes_matching_pending() {
-        let mut pending = Some("a".to_string());
-        assert!(terminal_take_duplicate_text(&mut pending, "a"));
-        assert_eq!(pending, None);
-        assert!(!terminal_take_duplicate_text(&mut pending, "a"));
-    }
-
-    #[test]
-    fn terminal_duplicate_text_clears_on_mismatch() {
-        let mut pending = Some("中".to_string());
-        assert!(!terminal_take_duplicate_text(&mut pending, "文"));
-        assert_eq!(pending, None);
-        assert!(!terminal_take_duplicate_text(&mut pending, ""));
     }
 
     #[test]

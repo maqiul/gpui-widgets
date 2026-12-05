@@ -2205,7 +2205,7 @@ let term = cx.new(|cx| Terminal::new(cx)
 term.update(cx, |term, cx| term.write_str("hello\r\n", cx));
 ```
 
-- **注意事项**：键盘使用原始 `on_key_down`，无需 `text_input::bind_keys`；宿主必须把 `on_input` 写入通道，并把通道输出送入 `write`。`write` 会清选区并回到底部；`resize` 会按软 / 硬换行重排并同步光标、选区与搜索。搜索只提供匹配逻辑，搜索面板由宿主实现。`on_fit` 要求父容器为定高 flex 列，终端以 `flex_1` 占剩余空间；`fit_min` 可拦截拖动期间的瞬态小尺寸。粘贴会把 LF / CRLF 归一为 CR，并按远端 mode 2004 加 bracketed-paste 包裹。同窗多终端使用稳定唯一 id。
+- **注意事项**：键盘使用原始 `on_key_down`，无需 `text_input::bind_keys`；可打印字符（含空格）只取平台文本投递那一份（0.3.5 起，避免 keydown 与文本投递双发），方向键 / Enter / Tab / Backspace / Esc / Ctrl+字母仍由 keydown 出转义序列与控制码。Alt 组合统一按 Meta 处理（发 `ESC` + 键，macOS 的 option 字符被丢弃）。宿主必须把 `on_input` 写入通道，并把通道输出送入 `write`。`write` 会清选区并回到底部；`resize` 会按软 / 硬换行重排并同步光标、选区与搜索。搜索只提供匹配逻辑，搜索面板由宿主实现。`on_fit` 要求父容器为定高 flex 列，终端以 `flex_1` 占剩余空间；`fit_min` 可拦截拖动期间的瞬态小尺寸。粘贴会把 LF / CRLF 归一为 CR，并按远端 mode 2004 加 bracketed-paste 包裹。同窗多终端使用稳定唯一 id。
 
 ### CodeEditor · 轻量代码编辑器预设
 
