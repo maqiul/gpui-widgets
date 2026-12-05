@@ -74,9 +74,13 @@ windows = { version = "0.61", features = [
 [profile.dev]
 # GPUI 依赖较多，稍微提高优化等级以改善调试时的渲染流畅度
 opt-level = 1
+# 依赖树全量调试符号会生成上百 GB 的 .pdb（本机实测 224 GB），只保留行号表：
+# panic 仍然带 文件:行，调试器里的局部变量按需临时改回 debug = true。
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+debug = "line-tables-only"
 # docs.rs 默认 -Zrustdoc-scrape-examples 会抓取示例调用点并渲染源码高亮，
 # 触发 rustdoc nightly ICE（highlight.rs exit_elem called on empty class stack）。
 # 逐示例关闭抓取以绕过；本地构建与 harness 不受影响，API 文档仍完整。
