@@ -1776,6 +1776,8 @@ A backdrop + centered card. **Controlled component**.
 - **Properties**: `width(px)`: card width; `closable()`: ✕ close button; `mask_closable()`: close on backdrop click; `keyboard_closable()`: Escape close (default `true`); `initial_focus(OverlayInitialFocus)`: initial focus; `footer(el)`: action area.
 - **Initial focus**: `OverlayInitialFocus::First` (default), `Last`, or `Handle(FocusHandle)`; a handle outside the current overlay falls back to the scope.
 - **Focus management**: focus enters the overlay on open; Tab / Shift+Tab stay inside; Escape and backdrop / ✕ close only the top overlay; focus returns to the opener on close. Same-title layers can coexist, each firing its own `on_close`, with no manual id assignment.
+- **Unmount closes it**: simply clearing the host field (`xxx = None` / `xxx_open = false`) counts as closing — when the overlay unmounts, the library pops the stack entry and returns focus to the control that was focused before it opened, so Tab / Escape are never swallowed by a stale entry. No extra close call is needed.
+- **Explicit close**: `close_top_overlay(&mut Window, &mut App) -> bool` (exported as `gpui_widgets::close_top_overlay`) closes the topmost overlay of the current window through the same `on_close` path as ✕ / backdrop / Escape and restores focus; it returns `false` when no overlay is open. Use it for close keys the host binds itself (e.g. Ctrl+W).
 - **Callback**: `on_close(&mut Window, &mut App)` (**2 arguments**).
 - **Caveat**: **must be rendered outside the scroll container** (as the last child of the root view), and the root view needs `.relative()`; the host controls visibility by conditional rendering.
 
@@ -1798,7 +1800,7 @@ A backdrop + side-sliding panel. **Controlled component**.
 
 - **Creation**: `Drawer::new(title)`.
 - **Properties**: `placement(DrawerPlacement)`: left / right (right by default); `width(px)`; `footer(el)`; `closable()` / `mask_closable()`; `keyboard_closable()`: Escape close (default `true`); `initial_focus(OverlayInitialFocus)`.
-- **Focus management**: shares the overlay stack with Modal; Tab / Shift+Tab do not escape to the background; only the top overlay closes, and focus is restored after close.
+- **Focus management**: shares the overlay stack with Modal; Tab / Shift+Tab do not escape to the background; only the top overlay closes, and focus is restored after close. Unmount and explicit close behave as in Modal.
 - **Callback**: `on_close(&mut Window, &mut App)` (**2 arguments**).
 - **Caveat**: **must be rendered outside the scroll container**, and the root view needs `.relative()`; the host controls visibility by conditional rendering.
 

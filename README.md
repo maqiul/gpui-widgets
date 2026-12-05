@@ -147,7 +147,7 @@
 | 控件 | 说明 |
 |---|---|
 | `Alert` | 提示条：`info()` / `success()` / `warning()` / `danger()`，`description()` / `on_close()`，`banner()` 通栏模式（无边框圆角） |
-| `Modal` | 模态对话框：遮罩 + 居中卡片，`width()` 卡片宽度，`closable()` / `mask_closable()` / `keyboard_closable()` 控制关闭，`initial_focus(OverlayInitialFocus)` 初始焦点，`footer()` 操作区，`id()` 实例唯一 id（默认按标题派生）；Tab / Shift+Tab 陷阱与关闭焦点恢复；须在滚动容器之外渲染 |
+| `Modal` | 模态对话框：遮罩 + 居中卡片，`width()` 卡片宽度，`closable()` / `mask_closable()` / `keyboard_closable()` 控制关闭，`initial_focus(OverlayInitialFocus)` 初始焦点，`footer()` 操作区，`id()` 实例唯一 id（默认按标题派生）；Tab / Shift+Tab 陷阱与关闭焦点恢复；宿主只把弹窗字段置空也会自动退栈并归还焦点，`close_top_overlay()` 可显式关栈顶；须在滚动容器之外渲染 |
 | `Drawer` | 抽屉：遮罩 + 侧滑面板，`placement(DrawerPlacement)` 左 / 右（默认右），`width()` / `footer()`，`closable()` / `mask_closable()` / `keyboard_closable()`，`initial_focus(OverlayInitialFocus)`，`id()` 实例唯一 id（默认按标题派生）；与 Modal 共享浮层焦点栈；须在滚动容器之外渲染 |
 | `ToastStack` | 轻提示堆栈：顶部居中浮层，`ToastItem` 四种类型，稳定 key + `on_dismiss`，条目受控、✕ 移除 |
 | `ToastHost` | 自管轻提示：默认 3s / 4.5s / 6s 到期，悬停暂停，稳定 key，`max_count` 丢最旧，单 ticker；`Duration::ZERO` 常驻 |

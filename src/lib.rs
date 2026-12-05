@@ -239,7 +239,7 @@ pub use display::upload_field::UploadField;
 pub use drop_zone::DropZone;
 pub use empty::Empty;
 pub use feedback::drawer::{Drawer, DrawerPlacement};
-pub use feedback::focus_scope::OverlayInitialFocus;
+pub use feedback::focus_scope::{OverlayInitialFocus, close_top_overlay};
 pub use file_picker::FilePicker;
 pub use flex::Flex;
 pub use float_button::FloatButton;

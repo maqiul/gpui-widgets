@@ -1771,6 +1771,8 @@ Alert::new("操作成功").success().description("数据已保存。")
 - **属性**：`width(px)` 卡片宽度；`closable()` ✕ 关闭；`mask_closable()` 点遮罩关闭；`keyboard_closable()` Esc 关闭（默认 true）；`initial_focus(OverlayInitialFocus)` 初始焦点；`footer(el)` 操作区。
 - **初始焦点**：`OverlayInitialFocus::First`（默认）、`Last` 或 `Handle(FocusHandle)`；固定句柄不在当前浮层内时回退到 scope。
 - **焦点治理**：打开后焦点进入浮层，Tab / Shift+Tab 在浮层内循环；Esc 与遮罩 / ✕ 只关闭最上层浮层，关闭后恢复打开前焦点。同标题叠层可共存，各层 `on_close` 独立触发，无需手工分配 id。
+- **卸载即退栈**：宿主把弹窗字段直接置空（`xxx = None` / `xxx_open = false`）也算关闭——浮层卸载时库内会自动退栈并把焦点还给打开前的控件，Tab / Esc 不会被残留条目吞掉。无需额外调用关闭口。
+- **显式退栈**：`close_top_overlay(&mut Window, &mut App) -> bool`（`gpui_widgets::close_top_overlay`）关掉当前窗口栈顶浮层，走与 ✕ / 遮罩 / Esc 相同的 `on_close` 路径并归还焦点；没有浮层时返回 `false`。用于宿主自己绑定的关闭键（如 Ctrl+W）。
 - **回调**：`on_close(&mut Window, &mut App)`（**2 参**）。
 - **注意**：**须在滚动容器之外渲染**（放根视图最后一个子元素），根视图需 `.relative()`；显隐由宿主按条件渲染控制。
 
@@ -1793,7 +1795,7 @@ if self.modal_open {
 
 - **创建**：`Drawer::new(title)`。
 - **属性**：`placement(DrawerPlacement)` 左 / 右（默认右）；`width(px)`；`footer(el)`；`closable()` / `mask_closable()`；`keyboard_closable()` Esc 关闭（默认 true）；`initial_focus(OverlayInitialFocus)` 初始焦点。
-- **焦点治理**：与 Modal 共享浮层栈，Tab / Shift+Tab 不回逃到背景；只关闭栈顶浮层，并在关闭后恢复焦点。
+- **焦点治理**：与 Modal 共享浮层栈，Tab / Shift+Tab 不回逃到背景；只关闭栈顶浮层，并在关闭后恢复焦点。卸载与显式退栈口径同 Modal。
 - **回调**：`on_close(&mut Window, &mut App)`（**2 参**）。
 - **注意**：**须在滚动容器之外渲染**，根视图需 `.relative()`；显隐由宿主按条件渲染控制。
 
