@@ -638,7 +638,7 @@ fn main() {
 ## 8. Run the Reference Examples
 
 ```bat
-cd d:\gpui\widgets
+cd <path-to>\gpui-widgets
 cargo run --example integration   # Complete example from this guide
 cargo run --example minimal       # Minimal-dependency example
 cargo run --example gallery       # Showcase of all 98 widgets (9-category navigation on the left)
@@ -646,4 +646,4 @@ cargo run --example tree_table    # Hierarchical table, cascading checks, keyboa
 cargo run --example data_grid     # Table filtering, column resizing, fixed columns, and cell editing
 ```
 
-For an external standalone project, see `d:\gpui\consumer-demo` (depends only on a `gpui-widgets` path reference and has passed regression verification).
+For an external standalone project, see the `consumer-demo` directory next to this repository (depends only on a `gpui-widgets` path reference and has passed regression verification).

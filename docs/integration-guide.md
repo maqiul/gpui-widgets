@@ -24,8 +24,8 @@ gpui-widgets = "0.3"
 与本库联合开发、需要即时改即时生效时，才用以下写法：
 
 ```toml
-# 本地路径：指向本库目录
-gpui-widgets = { path = "d:/gpui/widgets" }
+# 本地路径：指向本库目录（示例假设你的项目在仓库旁的 widgets/ 目录）
+gpui-widgets = { path = "../widgets" }
 # 或 git 仓库（团队协作 / 多机）：把 widgets/ 推送到 git 仓库后
 # gpui-widgets = { git = "https://your-repo/gpui-widgets" }
 ```
@@ -638,7 +638,7 @@ fn main() {
 ## 8. 运行参考示例
 
 ```bat
-cd d:\gpui\widgets
+cd <本库目录>
 cargo run --example integration   # 本文完整示例
 cargo run --example minimal       # 最小依赖示例
 cargo run --example gallery       # 98 控件全量展示（左侧 9 类分类导航）
@@ -648,4 +648,4 @@ cargo run --example tree_table      # 树形表格、级联勾选、键盘导航
 cargo run --example data_grid      # Table 筛选、列宽拖拽、固定左右列与单元格编辑
 ```
 
-外部独立项目参考 `d:\gpui\consumer-demo`（仅依赖 `gpui-widgets` path 引用，已经回归验证）。
+外部独立项目参考仓库旁的 `consumer-demo` 目录（仅依赖 `gpui-widgets` 的 path 引用，已经回归验证）。
