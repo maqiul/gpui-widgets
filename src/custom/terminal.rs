@@ -382,6 +382,78 @@ fn sel_col(col: usize, cols: usize, head: bool) -> usize {
     col.min(if head { cols } else { cols.saturating_sub(1) })
 }
 
+/// 选区端点按整字取整（⑥）：端点落在宽字符**右半格**（占位符）上时，
+/// 区间左端（闭）并回整字之前、右端（开）并到整字之后，于是一格的色块差额不存在——
+/// 半字色块和「锚点落在右半格时整个字拷不出来」是同一件事的两面（导出会跳过占位格）。
+/// 落在宽字符**左半格**时不动：右端是开区间，本来就没覆盖这个字，并过去反而多吃一个字。
+/// 只会把区间往外扩，不会缩，所以拖拽过程中选区不会倒退吃字。
+fn snap_sel_col(cells: &[Cell], cols: usize, col: usize, left_edge: bool) -> usize {
+    if col >= cols || !cells.get(col).is_some_and(|cell| cell.padding) {
+        return col;
+    }
+    if left_edge {
+        // 占位符正常不会落在第 0 列，重排夹取可能造出孤儿占位格，饱和减避免下溢。
+        col.saturating_sub(1)
+    } else {
+        col + 1
+    }
+}
+
+/// 取一格的铺底色：单元格底色 → 选区 → 搜索高亮（后者覆盖前者，口径与历史一致）。
+fn cell_bg(
+    cell: &Cell,
+    sel: Option<(Pos, Pos)>,
+    abs: usize,
+    col: usize,
+    ranges: &[(usize, usize, bool)],
+) -> Option<Hsla> {
+    let mut bg = cell_colors(cell).1;
+    if let Some((s, e)) = sel {
+        if (abs, col) >= s && (abs, col) < e {
+            let mut c = theme::primary();
+            c.a = 0.30;
+            bg = Some(c);
+        }
+    }
+    for &(a, b, cur) in ranges {
+        if col >= a && col < b {
+            let mut c = theme::warning();
+            c.a = if cur { 0.55 } else { 0.30 };
+            bg = Some(c);
+        }
+    }
+    bg
+}
+
+/// 两格能否并成同一段底色。`Hsla` 没有 `PartialEq`，逐分量比：同源同算法算出的值必然逐位相等。
+fn same_bg(a: Hsla, b: Hsla) -> bool {
+    a.h == b.h && a.s == b.s && a.l == b.l && a.a == b.a
+}
+
+/// 把 `[from, to)` 这段格子铺成一整块底色。逐格铺会各画一个 quad，`paint_quad` 内部
+/// 按物理像素各自 `snap_bounds`，相邻格边界上可能差半个像素；同色合并成一段后只取整一次。
+fn paint_bg_run(
+    window: &mut Window,
+    left: Pixels,
+    y: Pixels,
+    cell_w: Pixels,
+    cell_h: Pixels,
+    from: usize,
+    cols: usize,
+    color: Hsla,
+) {
+    if cols == 0 {
+        return;
+    }
+    window.paint_quad(fill(
+        Bounds::new(
+            point(left + cell_w * from as f32, y),
+            size(cell_w * cols as f32, cell_h),
+        ),
+        color,
+    ));
+}
+
 /// 光标格的占位跨度，返回 `(起始列, 跨列数)`：压在宽字符上铺两格；
 /// 若被绝对定位到右半格，向左并回整字，否则半块光标看着像压着空格。
 fn caret_grid(cur_col: usize, cell: Option<&Cell>) -> (usize, usize) {
@@ -1088,12 +1160,16 @@ impl Terminal {
     }
 
     /// 程序化设置选区（绝对坐标 (行, 列)，锚点 + 头部）。
+    ///
+    /// 这是选区的唯一**落点**入口：鼠标按下 / 拖动也走这里，两端先按整字归整（⑥）
+    /// 再写入，所以公开调用、拖拽、Shift 续选共用同一道口径。
     pub fn set_selection(
         &mut self,
         anchor: (usize, usize),
         head: (usize, usize),
         cx: &mut Context<Self>,
     ) {
+        let (anchor, head) = self.snap_sel(anchor, head);
         self.set_sel(Some((anchor, head)));
         cx.notify();
     }
@@ -1214,10 +1290,36 @@ impl Terminal {
     // 缓冲工具
     // ------------------------------------------------------------------
 
-    /// 选区唯一写入口：顺带标记待上报，避免漏掉某个变更点。
+    /// 选区唯一写入口：顺带标记待上报，避免漏掉某个变更点。只做存储，不改几何。
     fn set_sel(&mut self, sel: Option<(Pos, Pos)>) {
         self.sel = sel;
         self.selection_changed = true;
+    }
+
+    /// 把选区两端并到整字边界（⑥）：由**区间几何**决定谁并回、谁并出，
+    /// 而不是由角色决定——若按「锚点只并回、头部只并出」写，反着拖会比正着拖少一个字，
+    /// 和「同一视觉范围必须得到同一份文本」直接冲突。`a == h`（单击）原样返回，
+    /// 松手清空与点链接都按精确落格判断。
+    ///
+    /// 只在 `set_selection` 调用（鼠标路径也汇聚到它）。内部搬运（历史裁剪、reflow、
+    /// 清空、`select_all`）不经过这里：它们只把已有坐标换个位置，再归整会把语义
+    /// 搞成「每次重排都可能改选区」。
+    fn snap_sel(&self, a: Pos, h: Pos) -> (Pos, Pos) {
+        if a == h {
+            return (a, h);
+        }
+        let (lo, hi) = norm(a, h);
+        let snapped = |(row, col): Pos, left_edge| {
+            let cells = self.line_at(row).map(|line| &line.cells[..]).unwrap_or(&[]);
+            (row, snap_sel_col(cells, self.cols, col, left_edge))
+        };
+        let lo = snapped(lo, true);
+        let hi = snapped(hi, false);
+        if a <= h {
+            (lo, hi)
+        } else {
+            (hi, lo)
+        }
     }
 
     fn combined_len(&self) -> usize {
@@ -2425,7 +2527,10 @@ impl Element for TerminalElement {
         };
         let block_caret = caret.filter(|_| snap.cursor_shape == CursorShape::Block);
 
-        // 单元格背景 / 选区 / 搜索高亮
+        // 单元格背景 / 选区 / 搜索高亮：只遍历**可见格**，宽字符连同右半格一次铺完。
+        // 占位格本身不出 quad（它的底色 / 选区 / 高亮都由左半格那次按两格铺），
+        // 于是「半格色块」在结构上不可能出现；相邻同色再并成一段，满屏选区每行只剩一个 quad，
+        // 也避免逐格 quad 各自 snap_bounds 在字中间留下取整缝。
         for row in 0..snap.rows {
             let y = top + cell_h * row as f32;
             if y > bounds.bottom() {
@@ -2434,29 +2539,41 @@ impl Element for TerminalElement {
             let abs = snap.visible_start + row;
             let cells = &snap.visible[row];
             let ranges = snap.search_map.get(&abs).unwrap_or(&empty);
-            for col in 0..snap.cols {
-                let x = left + cell_w * col as f32;
-                if x > bounds.right() {
+            // (段起始列, 段宽度)，宽度按跨格数累计；换色或遇到无底色的格子就先把上一段铺掉。
+            let mut run: Option<(usize, usize, Hsla)> = None;
+            let mut col = 0;
+            while col < snap.cols {
+                if left + cell_w * col as f32 > bounds.right() {
                     break;
                 }
-                let mut bg = cell_colors(&cells[col]).1;
-                if let Some((s, e)) = snap.sel {
-                    if (abs, col) >= s && (abs, col) < e {
-                        let mut c = theme::primary();
-                        c.a = 0.30;
-                        bg = Some(c);
+                let cell = &cells[col];
+                let span = if cell.padding {
+                    0
+                } else if is_wide(cell.ch) && cells.get(col + 1).is_some_and(|next| next.padding) {
+                    2
+                } else {
+                    1
+                };
+                if span == 0 {
+                    col += 1;
+                    continue;
+                }
+                let pending = run;
+                match (pending, cell_bg(cell, snap.sel, abs, col, ranges)) {
+                    (Some((start, width, prev)), Some(next)) if same_bg(prev, next) => {
+                        run = Some((start, width + span, prev));
                     }
-                }
-                for &(a, b, cur) in ranges {
-                    if col >= a && col < b {
-                        let mut c = theme::warning();
-                        c.a = if cur { 0.55 } else { 0.30 };
-                        bg = Some(c);
+                    (Some((start, width, prev)), next) => {
+                        paint_bg_run(window, left, y, cell_w, cell_h, start, width, prev);
+                        run = next.map(|color| (col, span, color));
                     }
+                    (None, Some(color)) => run = Some((col, span, color)),
+                    (None, None) => {}
                 }
-                if let Some(bg) = bg {
-                    window.paint_quad(fill(Bounds::new(point(x, y), size(cell_w, cell_h)), bg));
-                }
+                col += span;
+            }
+            if let Some((start, width, color)) = run {
+                paint_bg_run(window, left, y, cell_w, cell_h, start, width, color);
             }
         }
 
@@ -2642,12 +2759,12 @@ impl Element for TerminalElement {
                     t.focus_handle.focus(window, cx);
                     if shift {
                         if let Some((a, _)) = t.sel {
-                            t.set_sel(Some((a, head)));
+                            t.set_selection(a, head, cx);
                         } else {
-                            t.set_sel(Some((anchor, anchor)));
+                            t.set_selection(anchor, anchor, cx);
                         }
                     } else {
-                        t.set_sel(Some((anchor, anchor)));
+                        t.set_selection(anchor, anchor, cx);
                     }
                     t.selecting = true;
                     cx.notify();
@@ -2673,7 +2790,7 @@ impl Element for TerminalElement {
                 let pos = cell_from(ev.position, true);
                 entity.update(cx, |t, cx| {
                     if let Some((a, _)) = t.sel {
-                        t.set_sel(Some((a, pos)));
+                        t.set_selection(a, pos, cx);
                     }
                     cx.notify();
                 });
@@ -3174,7 +3291,7 @@ impl Focusable for Terminal {
 mod tests {
     use super::{
         Cell, ImeComposition, Line, Pen, TermColor, caret_grid, caret_width, cells_text, fix_spacers,
-        is_wide, map_reflow_pos, reflow_lines, sel_col, terminal_fit_gate,
+        is_wide, map_reflow_pos, reflow_lines, sel_col, snap_sel_col, terminal_fit_gate,
         terminal_handle_y, terminal_ime_clamp_range, terminal_ime_columns_for_utf16,
         terminal_ime_text_for_range, terminal_ime_utf16_for_column, terminal_ime_utf16_len,
         terminal_ime_utf16_to_byte, terminal_lines_from_handle, terminal_reanchor_offset,
@@ -3801,6 +3918,53 @@ mod tests {
         // 单列终端：锚点停在 0，头部可到 1（开区间正好覆盖那一格）。
         assert_eq!(sel_col(5, 1, false), 0);
         assert_eq!(sel_col(5, 1, true), 1);
+    }
+
+    #[test]
+    fn selection_endpoint_snaps_off_a_right_half() {
+        // 格子：0 'a'｜1 '中' 2 占位｜3 'b'｜4 'c'｜5 '中' 6 占位｜7.. 空
+        let cells = grid("a中bc中", 10);
+        assert_eq!(flags(&cells), [false, false, true, false, false, false, true, false, false, false]);
+        // 落在占位格上：左端并回整字之前，右端（开区间）并到整字之后。
+        assert_eq!(snap_sel_col(&cells, 10, 2, true), 1);
+        assert_eq!(snap_sel_col(&cells, 10, 2, false), 3);
+        assert_eq!(snap_sel_col(&cells, 10, 6, true), 5);
+        assert_eq!(snap_sel_col(&cells, 10, 6, false), 7);
+        // 落在真实字符格上：一律不动。落在宽字符左半格时尤其不能动，
+        // 否则开区间右端会多吃一个字。
+        for col in [0usize, 1, 3, 4, 5, 7, 9] {
+            assert_eq!(snap_sel_col(&cells, 10, col, true), col);
+            assert_eq!(snap_sel_col(&cells, 10, col, false), col);
+        }
+        // 行尾之外（头部夹到 cols 的取值）原样保留，否则最后一列又选不到了。
+        assert_eq!(snap_sel_col(&cells, 10, 10, false), 10);
+        assert_eq!(snap_sel_col(&cells, 10, 10, true), 10);
+        // 重排夹取可能造出第 0 列的孤儿占位格：饱和减，不能下溢。
+        let orphan = vec![Cell::spacer(Pen::default())];
+        assert_eq!(snap_sel_col(&orphan, 1, 0, true), 0);
+    }
+
+    #[test]
+    fn snapped_selection_never_cuts_a_wide_char() {
+        let cells = grid("中a中中b中", 14);
+        let cols = cells.len();
+        for lo in 0..=cols {
+            let l = snap_sel_col(&cells, cols, lo, true);
+            for hi in lo..=cols {
+                let r = snap_sel_col(&cells, cols, hi, false);
+                // 归整只放大区间，不会把选区缩回去（拖动过程中不该出现「倒退吃字」）。
+                assert!(l <= lo && r >= hi, "区间被缩小：[{lo},{hi}) -> [{l},{r})");
+                // 每个宽字符的两格同进同出：不存在只覆盖半边的取整结果。
+                for i in 0..cols {
+                    if !is_wide(cells[i].ch) {
+                        continue;
+                    }
+                    let left_in = i >= l && i < r;
+                    let right_in = i + 1 >= l && i + 1 < r;
+                    assert_eq!(left_in, right_in, "第 {i} 列的宽字符被切开：[{l},{r})");
+                }
+            }
+        }
     }
 
     #[test]

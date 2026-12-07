@@ -6,11 +6,16 @@
 //! 现在右半格是带标志的占位符：绘制与导出跳过它，锚点夹 `cols - 1`、头部夹 `cols`。
 //!
 //! 这里跑真 Terminal 实体（`TestAppContext` + 窗口），只从公开 API 断言行为；
-//! 纯函数口径（`fix_spacers` / `cells_text` / `caret_grid` / `caret_width` / `sel_col`）
-//! 在 `src/custom/terminal.rs` 的模块内测试里覆盖。
+//! 纯函数口径（`fix_spacers` / `cells_text` / `caret_grid` / `caret_width` / `sel_col` /
+//! `snap_sel_col`）在 `src/custom/terminal.rs` 的模块内测试里覆盖。
+//!
+//! 0.3.9 起补上 ⑥：选区端点落在宽字符**右半格**时按整字取整——起点并回整字之前、
+//! 终点（开区间右端）并到整字之后。归整按**区间几何**而非锚点/头部角色，所以正反拖逐字相同；
+//! 下面的拖拽用例走真实鼠标事件链，网格位置由 `calibrate_grid` 现场标定。
 
 use gpui::{
-    AvailableSpace, Entity, IntoElement, Modifiers, MouseButton, TestAppContext, point, px, size,
+    AvailableSpace, Entity, IntoElement, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use gpui_widgets::Terminal;
 
@@ -59,6 +64,168 @@ fn copy(
 fn hits(terminal: &Entity<Terminal>, q: &str, cx: &mut TestAppContext) -> usize {
     terminal.update(cx, |term, cx| term.set_search(q, cx));
     terminal.read_with(cx, |term, _| term.search_matches())
+}
+
+// ---------------- ⑥：真实鼠标拖拽的整字归整 ----------------
+
+/// 测试平台不公开 `cell_w`（值来自 `NoopTextSystem` 的字体度量），所以先用一次拖拽把网格标定出来。
+/// 标定必须跑在**纯 ASCII 行**上，两个原因：
+/// 1. 没有占位格 ⇒ 复制字数从 1 变 2 的两个跳变点正好差一格 ⇒ `cell_w = x2 - x1`、`left = x1 - cell_w`。
+///    （若在中文行上标定，跳变点位置本身取决于落点归整，标定就会被被测行为污染。）
+/// 2. 落点在整数格边界上，不受任何归整口径影响。
+fn calibrate_grid(vcx: &mut VisualTestContext, terminal: &Entity<Terminal>) -> (f32, f32) {
+    let mods = Modifiers::default();
+    let origin = point(px(2.), px(2.));
+    vcx.simulate_mouse_move(origin, None::<MouseButton>, mods);
+    vcx.simulate_mouse_down(origin, MouseButton::Left, mods);
+    let mut x1 = None;
+    let mut x2 = None;
+    for x in 2..600i32 {
+        vcx.simulate_mouse_move(point(px(x as f32), px(2.)), Some(MouseButton::Left), mods);
+        let n = terminal
+            .read_with(vcx, |term, _| term.selection_text())
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        if n == 1 && x1.is_none() {
+            x1 = Some(x as f32);
+        }
+        if n == 2 {
+            x2 = Some(x as f32);
+            break;
+        }
+    }
+    // 收尾原地按放一次：锚点 == 头部，松开即清空选区，别把标定用的选区留给用例。
+    vcx.simulate_mouse_up(origin, MouseButton::Left, mods);
+    let (x1, x2) = (
+        x1.expect("跨过第 1 格应复制出一个字符"),
+        x2.expect("跨过第 2 格应复制出两个字符"),
+    );
+    let cell_w = x2 - x1;
+    (x1 - cell_w, cell_w)
+}
+
+/// 第 `col` 格的中点：`col` 为偶数是宽字符左半格，奇数是右半格（占位格）。
+fn col_center(grid: (f32, f32), col: usize) -> Point<Pixels> {
+    let (left, cell_w) = grid;
+    point(px(left + cell_w * (col as f32 + 0.5)), px(2.))
+}
+
+/// 已绘制好的终端窗口 + 网格标定，供拖拽用例直接取用：先喂一行 ASCII 标定，再覆写成用例内容。
+fn with_drag_terminal(
+    cols: usize,
+    rows: usize,
+    bytes: &str,
+    run: impl FnOnce(&Entity<Terminal>, &mut VisualTestContext, (f32, f32)),
+) {
+    let mut cx = TestAppContext::single();
+    let (terminal, vcx) = cx.add_window_view(|_window, cx| {
+        Terminal::new(cx)
+            .id("drag-wide")
+            .cols(cols)
+            .rows(rows)
+    });
+    terminal.update(vcx, |term, cx| {
+        term.write(b"0123456789abcdefghij", cx)
+    });
+    // 必须先画一帧，鼠标回调才挂得上。
+    vcx.draw(
+        point(px(0.), px(0.)),
+        size(
+            AvailableSpace::Definite(px(800.)),
+            AvailableSpace::Definite(px(600.)),
+        ),
+        |_window, _cx| terminal.clone().into_any_element(),
+    );
+    let grid = calibrate_grid(vcx, &terminal);
+    terminal.update(vcx, |term, cx| {
+        term.write(b"\x1b[2J\x1b[H", cx);
+        term.write(bytes.as_bytes(), cx);
+    });
+    run(&terminal, vcx, grid);
+}
+
+/// 一次完整拖拽（按下 → 拖动 → 松开）后的复制文本。
+fn copy_drag(
+    terminal: &Entity<Terminal>,
+    vcx: &mut VisualTestContext,
+    from: Point<Pixels>,
+    to: Point<Pixels>,
+) -> Option<String> {
+    let mods = Modifiers::default();
+    vcx.simulate_mouse_move(from, None::<MouseButton>, mods);
+    vcx.simulate_mouse_down(from, MouseButton::Left, mods);
+    vcx.simulate_mouse_move(to, Some(MouseButton::Left), mods);
+    vcx.simulate_mouse_up(to, MouseButton::Left, mods);
+    terminal.read_with(vcx, |term, _| term.selection_text())
+}
+
+#[test]
+fn drag_starting_on_a_right_half_keeps_that_char() {
+    // 第 0 个字的右半格（col 1）按下，拖到第 2 个字的左半格（col 4）松手：
+    // 起点必须并回整字之前，否则「看着从第 0 个字开始选，粘出来少了它」。
+    with_drag_terminal(10, 2, "中中中中中\r\n", |terminal, vcx, grid| {
+        assert_eq!(
+            copy_drag(terminal, vcx, col_center(grid, 1), col_center(grid, 4)).as_deref(),
+            Some("中中"),
+            "从右半格按下要连整个字一起选上"
+        );
+    });
+}
+
+#[test]
+fn forward_and_backward_drag_over_the_same_span_agree() {
+    // 同一视觉范围 [第 1 格中点, 第 5 格中点]（第 1 个字的左半 ↔ 第 2 个字的右半）：
+    // 归整必须按「区间几何」而不是「锚点/头部角色」，否则反向拖会少一个字。
+    with_drag_terminal(10, 2, "中中中中中\r\n", |terminal, vcx, grid| {
+        let a = col_center(grid, 2);
+        let b = col_center(grid, 5);
+        let forward = copy_drag(terminal, vcx, a, b);
+        let backward = copy_drag(terminal, vcx, b, a);
+        assert_eq!(forward.as_deref(), backward.as_deref(), "正反拖必须逐字相同");
+        assert_eq!(forward.as_deref(), Some("中中"), "覆盖第 1、2 两个字");
+    });
+}
+
+#[test]
+fn drag_ending_on_a_right_half_ends_after_the_whole_char() {
+    // 头部落在第 0 个字的右半格（col 1）：开区间右端并到 col 2，
+    // 于是绘制铺满两格（半字色块不可能出现），导出仍以该字结尾。
+    with_drag_terminal(10, 2, "中中中中中\r\n", |terminal, vcx, grid| {
+        let text = copy_drag(terminal, vcx, col_center(grid, 0), col_center(grid, 1));
+        assert_eq!(text.as_deref(), Some("中"));
+        // 再往右半格推一格（col 3 = 第 1 个字的右半）：应同时拿到第 0、1 两个字。
+        assert_eq!(
+            copy_drag(terminal, vcx, col_center(grid, 0), col_center(grid, 3)).as_deref(),
+            Some("中中")
+        );
+    });
+}
+
+#[test]
+fn mixed_row_drag_snaps_to_char_boundaries() {
+    // ASCII 前缀 + 中文：`[ warn ]` 占 0..7 列、空格 8 列，「磁」在 9 列（占位格 10）。
+    // 标定跑在 ASCII 行上（见 `calibrate_grid`），用例内容随后覆写回第 0 行。
+    with_drag_terminal(20, 2, "[ warn ] 磁盘写满\r\n", |terminal, vcx, grid| {
+        // 从「磁」的右半格（col 10）按下拖到行尾：整字都要在选区里。
+        let text = copy_drag(terminal, vcx, col_center(grid, 10), col_center(grid, 18));
+        assert_eq!(text.as_deref(), Some("磁盘写满"));
+    });
+}
+
+#[test]
+fn ascii_row_drag_is_unchanged() {
+    // 纯 ASCII 行没有占位格，归整不得改变任何行为（含拖到行尾选中最后一列）。
+    with_drag_terminal(10, 2, "0123456789\r\n", |terminal, vcx, grid| {
+        assert_eq!(
+            copy_drag(terminal, vcx, col_center(grid, 2), col_center(grid, 5)).as_deref(),
+            Some("234")
+        );
+        assert_eq!(
+            copy_drag(terminal, vcx, col_center(grid, 0), col_center(grid, 400)).as_deref(),
+            Some("0123456789"),
+            "拖过行尾仍要覆盖最后一列"
+        );
+    });
 }
 
 #[test]
@@ -135,15 +302,16 @@ fn drag_past_the_row_end_selects_the_last_column() {
 }
 
 #[test]
-fn partial_cjk_selection_keeps_every_char_it_touches() {
+fn partial_cjk_selection_snaps_to_whole_chars() {
     with_terminal(20, 2, "查看告警\r\n", |terminal, cx| {
-        // 起点落在占位格上：从「看」起，不该多出空格、也不该吞掉前面的字。
-        assert_eq!(copy(terminal, cx, (0, 1), (0, 7)).as_deref(), Some("看告警"));
-        // 终点落在宽字符中间：切到「看」的右半格，「看」仍在。
+        // 起点落在「查」的右半格：整字并回选区，不能出现半个字色块、也不能少拷这个字。
+        assert_eq!(copy(terminal, cx, (0, 1), (0, 7)).as_deref(), Some("查看告警"));
+        // 起点落在「告」的右半格：同理并回「告」。
+        assert_eq!(copy(terminal, cx, (0, 5), (0, 8)).as_deref(), Some("告警"));
+        // 终点落在宽字符中间：切到「看」的右半格，右端并到整字之后。
         assert_eq!(copy(terminal, cx, (0, 0), (0, 3)).as_deref(), Some("查看"));
+        // 两端都正好落在字边界上时不动：开区间右端停在「警」的左半格 = 不含它。
         assert_eq!(copy(terminal, cx, (0, 4), (0, 6)).as_deref(), Some("告"));
-        // 起点落在「告」的右半格：这个格本身没有字，照 xterm 口径不计入。
-        assert_eq!(copy(terminal, cx, (0, 5), (0, 8)).as_deref(), Some("警"));
     });
 }
 
