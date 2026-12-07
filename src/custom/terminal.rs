@@ -192,6 +192,22 @@ struct Cell {
     ch: char,
     pen: Pen,
     link: Option<u32>,
+    /// 宽字符右半格的占位符。只有宽字符的后一格会被置位：绘制时跳过（字形本身已覆盖两格宽），
+    /// 导出文本时跳过（否则复制中文会得到 `查 看 告 警`）。占位符只能由宽字符产生，
+    /// 任何整段重建格子的路径重建完都要过一遍 `fix_spacers` 重新对齐。
+    padding: bool,
+}
+
+impl Cell {
+    /// 宽字符右半格：字面是空格，但带标志，与真空格可区分。
+    fn spacer(pen: Pen) -> Self {
+        Self {
+            ch: ' ',
+            pen,
+            link: None,
+            padding: true,
+        }
+    }
 }
 
 impl Default for Cell {
@@ -200,6 +216,7 @@ impl Default for Cell {
             ch: ' ',
             pen: Pen::default(),
             link: None,
+            padding: false,
         }
     }
 }
@@ -308,6 +325,79 @@ fn is_wide(ch: char) -> bool {
         || (0xFF00..=0xFF60).contains(&c)
         || (0xFFE0..=0xFFE6).contains(&c)
         || (0x20000..=0x3FFFD).contains(&c)
+}
+
+/// 按「宽字符的右半格是占位符」重算整行的 `padding` 标志。
+/// 顺序输出由 `put_char` 自己维护（O(1)），但擦除 / ICH / DCH / 重排会整体挪动格子，
+/// 挪完必须过一遍，否则占位符会漂到别的字符上：既可能把真字符藏掉，也可能把空格当字形画出来。
+fn fix_spacers(cells: &mut [Cell]) {
+    for i in 0..cells.len() {
+        if i > 0 && is_wide(cells[i - 1].ch) {
+            cells[i].padding = true;
+            if cells[i].ch != ' ' {
+                // 有真字符落在宽字符右半格（多为 DCH 左移所致）：降级左半格，
+                // 宁可让宽字符只占一格，也不能让真字符在屏幕和剪贴板里凭空消失。
+                let pen = cells[i - 1].pen;
+                cells[i - 1] = Cell {
+                    ch: ' ',
+                    pen,
+                    link: None,
+                    padding: false,
+                };
+                cells[i].padding = false;
+            }
+        } else {
+            cells[i].padding = false;
+        }
+    }
+}
+
+/// 行内可导出 / 可绘制的格子：跳过宽字符右半格。
+fn visible_cells(cells: &[Cell]) -> impl Iterator<Item = &Cell> {
+    cells.iter().filter(|cell| !cell.padding)
+}
+/// 列区间 `[a, b)` 的文本：跳过宽字符右半格，中文复制不再被插空格。
+fn cells_text(cells: &[Cell], a: usize, b: usize) -> String {
+    let b = b.min(cells.len());
+    visible_cells(&cells[a.min(b)..b]).map(|cell| cell.ch).collect()
+}
+
+/// 宽字符自然前进量与网格宽的容差（物理像素）。整行按 200 列算，
+/// 容差取 0.06px 时累积误差仍在亚像素级，不会让行尾肉眼偏移。
+const WIDE_GRID_TOLERANCE: f32 = 0.06;
+
+/// 宽度探测串：10 个相同的两格字，口径与 `"0000000000" / 10` 一致。
+const WIDE_PROBE_TEXT: &str = "中中中中中中中中中中";
+
+/// 字体里宽字符的自然宽度是否恰好等于两格。成立时宽字符可与邻居合批成同一个
+/// `shape_line`（零额外开销）；不成立时必须让每个宽字符单独成 run 并按网格 x 定位，
+/// 否则整行会随宽字符个数累积漂移。用 10 个相同宽字符探测，和 `cell_w` 同一口径。
+fn wide_batchable(wide_advance: Pixels, cell_w: Pixels) -> bool {
+    (wide_advance - cell_w * 2.).abs() <= px(WIDE_GRID_TOLERANCE)
+}
+
+/// 选区端点列：锚点最多停在最后一格 `cols - 1`；头部是开区间的右端，可以等于 `cols`，
+/// 否则拖到行尾也永远选不中最后一列（导出与高亮都按 `[start, end)` 取格）。
+fn sel_col(col: usize, cols: usize, head: bool) -> usize {
+    col.min(if head { cols } else { cols.saturating_sub(1) })
+}
+
+/// 光标格的占位跨度，返回 `(起始列, 跨列数)`：压在宽字符上铺两格；
+/// 若被绝对定位到右半格，向左并回整字，否则半块光标看着像压着空格。
+fn caret_grid(cur_col: usize, cell: Option<&Cell>) -> (usize, usize) {
+    match cell {
+        Some(cell) if is_wide(cell.ch) => (cur_col, 2),
+        Some(cell) if cell.padding => (cur_col.saturating_sub(1), 2),
+        _ => (cur_col, 1),
+    }
+}
+
+/// 按光标形状取宽度：`Bar` 恒为细条，`Block` / `Underline` 铺满跨列。
+fn caret_width(shape: CursorShape, span: usize, cell_w: Pixels, bar_w: Pixels) -> Pixels {
+    match shape {
+        CursorShape::Bar => bar_w,
+        CursorShape::Block | CursorShape::Underline => cell_w * span as f32,
+    }
 }
 
 /// 光标形状（xterm `cursorStyle`）。默认 `Bar`，与既有 2px 竖条一致。
@@ -888,13 +978,7 @@ impl Terminal {
             if let Some(l) = self.line_at(line) {
                 let a = if line == s.0 { s.1 } else { 0 };
                 let b = if line == e.0 { e.1 } else { self.cols };
-                let seg: String = l
-                    .cells
-                    .iter()
-                    .skip(a)
-                    .take(b.saturating_sub(a))
-                    .map(|c| c.ch)
-                    .collect();
+                let seg = cells_text(&l.cells, a, b);
                 out.push_str(seg.trim_end());
             }
             if line < e.0 {
@@ -923,9 +1007,7 @@ impl Terminal {
             let Some(line) = self.line_at(row) else {
                 continue;
             };
-            let text: String = line
-                .cells
-                .iter()
+            let text: String = visible_cells(&line.cells)
                 .map(|cell| if cell.pen.hidden { ' ' } else { cell.ch })
                 .collect();
             let text = text.trim_end();
@@ -971,7 +1053,7 @@ impl Terminal {
         (0..self.combined_len())
             .filter_map(|row| self.line_at(row))
             .map(|l| {
-                let s: String = l.cells.iter().map(|c| c.ch).collect();
+                let s = cells_text(&l.cells, 0, l.cells.len());
                 s.trim_end().to_string()
             })
             .collect::<Vec<_>>()
@@ -990,7 +1072,7 @@ impl Terminal {
         let start = total.saturating_sub(max_lines.max(1));
         let lines: Vec<String> = (start..total)
             .filter_map(|row| self.line_at(row))
-            .map(|l| l.cells.iter().map(|c| c.ch).collect())
+            .map(|l| cells_text(&l.cells, 0, l.cells.len()))
             .collect();
         tail_join(&lines, max_lines)
     }
@@ -1178,6 +1260,8 @@ impl Terminal {
             for c in l.cells[a..b].iter_mut() {
                 *c = blank;
             }
+            // 擦除区间可能把「宽字符 + 占位符」从中间切开，重算一次对齐。
+            fix_spacers(&mut l.cells);
         }
     }
 
@@ -1279,17 +1363,32 @@ impl Terminal {
         let row = self.cur_row;
         let col = self.cur_col;
         if let Some(line) = self.screen.get_mut(row) {
+            if line.cells.get(col).is_some_and(|cell| cell.padding) {
+                // 光标被绝对定位到宽字符右半格再打字：左半格让出来，
+                // 否则新字符既画不出也拷不走（vte 的 right-half 覆写口径）。
+                if let Some(prev) = col.checked_sub(1).and_then(|p| line.cells.get_mut(p)) {
+                    let pen = prev.pen;
+                    *prev = Cell {
+                        ch: ' ',
+                        pen,
+                        link: None,
+                        padding: false,
+                    };
+                }
+            }
             if let Some(cell) = line.cells.get_mut(col) {
                 cell.ch = ch;
                 cell.pen = self.pen;
                 cell.link = self.cur_link;
+                cell.padding = false;
             }
             if wide {
                 if let Some(cell) = line.cells.get_mut(col + 1) {
-                    cell.ch = ' ';
-                    cell.pen = self.pen;
-                    cell.link = None;
+                    *cell = Cell::spacer(self.pen);
                 }
+            } else if line.cells.get(col + 1).is_some_and(|cell| cell.padding) {
+                // 覆盖掉了一个宽字符：它的右半格不再是占位符，得能正常显示后面的内容。
+                line.cells[col + 1].padding = false;
             }
         }
         self.cur_col += if wide { 2 } else { 1 };
@@ -1611,6 +1710,8 @@ impl Terminal {
             while line.cells.len() < cols {
                 line.cells.push(blank);
             }
+            // 左移会把后面的格子推进宽字符右半格，占位标志必须重算。
+            fix_spacers(&mut line.cells);
         }
     }
 
@@ -1624,6 +1725,7 @@ impl Terminal {
                 line.cells.insert(start, blank);
             }
             line.cells.truncate(cols);
+            fix_spacers(&mut line.cells);
         }
     }
 
@@ -1708,14 +1810,33 @@ impl Terminal {
         let total = self.combined_len();
         for line in 0..total {
             if let Some(l) = self.line_at(line) {
-                let text: String = l.cells.iter().map(|c| c.ch).collect();
-                let low = text.to_lowercase();
+                // 搜索按可见字符走（跳过占位格），否则中文行在旧口径里是「告 警」，匹配不上；
+                // 高亮要落到物理列，所以逐字符记下它的列和在匹配串里的字节终点。
+                let mut low = String::new();
+                let mut col_of: Vec<usize> = Vec::with_capacity(l.cells.len());
+                let mut ends: Vec<usize> = Vec::with_capacity(l.cells.len());
+                for (i, cell) in l.cells.iter().enumerate() {
+                    if cell.padding {
+                        continue;
+                    }
+                    low.extend(cell.ch.to_lowercase());
+                    col_of.push(i);
+                    ends.push(low.len());
+                }
+                if ends.is_empty() {
+                    continue;
+                }
+                let line_cols = l.cells.len();
                 let mut start = 0;
                 while let Some(pos) = low[start..].find(&q) {
                     let a = start + pos;
-                    let end = (a + q.len()).min(text.len());
-                    let col_a = text[..a].chars().count();
-                    let col_b = text[..end].chars().count();
+                    let end = (a + q.len()).min(low.len());
+                    // 第 k 个可见字符占 `low` 的 `[ends[k-1], ends[k])`：把字节区间
+                    // 换算成字符区间，取「结束字节 ≤ 偏移」的分割点即可。
+                    let ka = ends.partition_point(|&e| e <= a);
+                    let kb = ends.partition_point(|&e| e <= end);
+                    let col_a = col_of[ka.min(ends.len() - 1)];
+                    let col_b = col_of.get(kb).copied().unwrap_or(line_cols);
                     self.matches.push(((line, col_a), (line, col_b)));
                     start = a + q.len().max(1);
                     if start >= low.len() {
@@ -2164,11 +2285,29 @@ impl Element for TerminalElement {
             underline: None,
             strikethrough: None,
         };
-        let probe =
+        let probe_runs = [probe_run];
+        let probe = window
+            .text_system()
+            .shape_line("0000000000".into(), font_size, &probe_runs, None);
+        let cell_w = (probe.width / 10.).max(px(1.));
+        // 宽字符宽度探测：内容固定的串每帧命中 line layout 缓存，成本一次哈希查表。
+        // 字体里 CJK 恰好两格宽时按批合行（零额外 shape），否则逐个宽字符单独成 run。
+        let split_wide = !wide_batchable(
             window
                 .text_system()
-                .shape_line("0000000000".into(), font_size, &[probe_run], None);
-        let cell_w = (probe.width / 10.).max(px(1.));
+                .shape_line(
+                    WIDE_PROBE_TEXT.into(),
+                    font_size,
+                    &[TextRun {
+                        len: WIDE_PROBE_TEXT.len(),
+                        ..probe_runs[0].clone()
+                    }],
+                    None,
+                )
+                .width
+                / 10.,
+            cell_w,
+        );
         if let Some(f) = on_fit {
             if let Some((fc, fr)) = terminal_fit_gate(
                 bounds.size.width,
@@ -2269,16 +2408,17 @@ impl Element for TerminalElement {
             let crow = (snap.history_len + snap.cur_row).saturating_sub(snap.visible_start);
             (crow < snap.rows).then(|| {
                 let thick = px(theme::with(metric::TerminalMetric::resolve).caret_width);
-                let x = left + cell_w * snap.cur_col as f32;
+                // 光标压在宽字符（或它的右半格）上时铺满两格，单格块会让右半看着像空位。
+                let (caret_col, span) = caret_grid(snap.cur_col, snap.visible[crow].get(snap.cur_col));
+                let x = left + cell_w * caret_col as f32;
                 let y = top + cell_h * crow as f32;
+                let w = caret_width(snap.cursor_shape, span, cell_w, thick);
                 let quad = match snap.cursor_shape {
-                    CursorShape::Block => Bounds::new(point(x, y), size(cell_w, cell_h)),
-                    CursorShape::Bar => Bounds::new(point(x, y), size(thick, cell_h)),
-                    CursorShape::Underline => {
-                        Bounds::new(point(x, y + cell_h - thick), size(cell_w, thick))
-                    }
+                    CursorShape::Block => Bounds::new(point(x, y), size(w, cell_h)),
+                    CursorShape::Bar => Bounds::new(point(x, y), size(w, cell_h)),
+                    CursorShape::Underline => Bounds::new(point(x, y + cell_h - thick), size(w, thick)),
                 };
-                (crow, quad)
+                (crow, caret_col, quad)
             })
         } else {
             None
@@ -2321,31 +2461,42 @@ impl Element for TerminalElement {
         }
 
         // block 光标铺在单元格背景之上、文本之下（该格字符随后反色绘制）
-        if let Some((_, quad)) = block_caret {
+        if let Some((_, _, quad)) = block_caret {
             window.paint_quad(fill(quad, theme::primary()));
         }
 
         // 文本（按 画笔+链接 批量整形，等宽保证网格对齐）
+        // 宽字符右半格是占位符：既不能进 run（多一个空格会让整行右移半格），
+        // 也不能被字形重复绘制，所以一律跳过；字体宽度不贴合网格时逐个断 run 定位。
         for row in 0..snap.rows {
             let y = top + cell_h * row as f32;
             if y > bounds.bottom() {
                 break;
             }
             let cells = &snap.visible[row];
-            let caret_col = block_caret.and_then(|(r, _)| (r == row).then_some(snap.cur_col));
+            let caret_col = block_caret.and_then(|(r, c, _)| (r == row).then_some(c));
             let mut col = 0;
             while col < snap.cols {
+                if cells[col].padding {
+                    col += 1;
+                    continue;
+                }
                 let pen = cells[col].pen;
                 let link = cells[col].link;
                 let start = col;
                 let mut s = String::new();
                 while col < snap.cols
+                    && !cells[col].padding
                     && cells[col].pen == pen
                     && cells[col].link == link
                     && caret_col.map_or(true, |c| (col == c) == (start == c))
                 {
+                    let wide = is_wide(cells[col].ch);
                     s.push(cells[col].ch);
                     col += 1;
+                    if wide && split_wide {
+                        break;
+                    }
                 }
                 if s.trim().is_empty() {
                     continue;
@@ -2454,7 +2605,7 @@ impl Element for TerminalElement {
         }
 
         // 光标（bar / underline；block 已在字前铺底）
-        if let Some((_, quad)) = caret.filter(|_| snap.cursor_shape != CursorShape::Block) {
+        if let Some((_, _, quad)) = caret.filter(|_| snap.cursor_shape != CursorShape::Block) {
             window.paint_quad(fill(quad, theme::primary()));
         }
 
@@ -2464,10 +2615,10 @@ impl Element for TerminalElement {
         let cols = snap.cols;
         let visible_start = snap.visible_start;
 
-        let cell_from = move |pos: Point<Pixels>| -> Pos {
+        let cell_from = move |pos: Point<Pixels>, head: bool| -> Pos {
             let col = ((pos.x - left) / cell_w).floor().max(0.) as usize;
             let row = ((pos.y - top) / cell_h).floor().max(0.) as usize;
-            (visible_start + row, col.min(cols.saturating_sub(1)))
+            (visible_start + row, sel_col(col, cols, head))
         };
 
         // 按下：聚焦 + 设置选区锚点
@@ -2482,18 +2633,21 @@ impl Element for TerminalElement {
                 {
                     return;
                 }
-                let pos = cell_from(ev.position);
                 let shift = ev.modifiers.shift;
+                // shift 续选时这一点是头部（允许等于 cols，才够得着最后一列）；
+                // 否则是锚点，锚在行内才有意义。
+                let anchor = cell_from(ev.position, false);
+                let head = cell_from(ev.position, true);
                 entity.update(cx, |t, cx| {
                     t.focus_handle.focus(window, cx);
                     if shift {
                         if let Some((a, _)) = t.sel {
-                            t.set_sel(Some((a, pos)));
+                            t.set_sel(Some((a, head)));
                         } else {
-                            t.set_sel(Some((pos, pos)));
+                            t.set_sel(Some((anchor, anchor)));
                         }
                     } else {
-                        t.set_sel(Some((pos, pos)));
+                        t.set_sel(Some((anchor, anchor)));
                     }
                     t.selecting = true;
                     cx.notify();
@@ -2516,7 +2670,7 @@ impl Element for TerminalElement {
                     entity.update(cx, |t, _| t.selecting = false);
                     return;
                 }
-                let pos = cell_from(ev.position);
+                let pos = cell_from(ev.position, true);
                 entity.update(cx, |t, cx| {
                     if let Some((a, _)) = t.sel {
                         t.set_sel(Some((a, pos)));
@@ -2642,6 +2796,8 @@ fn wrap_cells(cells: Vec<Cell>, cols: usize) -> (Vec<Line>, Vec<(usize, usize)>,
     }
     for line in &mut lines {
         line.cells.resize(cols, Cell::default());
+        // 换行点可能落在「宽字符 + 占位符」中间（尤其尾空格被裁掉之后），重算一次。
+        fix_spacers(&mut line.cells);
     }
     (lines, positions, content_lens)
 }
@@ -3017,12 +3173,14 @@ impl Focusable for Terminal {
 #[cfg(test)]
 mod tests {
     use super::{
-        Cell, ImeComposition, Line, TermColor, map_reflow_pos, reflow_lines, terminal_fit_gate,
+        Cell, ImeComposition, Line, Pen, TermColor, caret_grid, caret_width, cells_text, fix_spacers,
+        is_wide, map_reflow_pos, reflow_lines, sel_col, terminal_fit_gate,
         terminal_handle_y, terminal_ime_clamp_range, terminal_ime_columns_for_utf16,
         terminal_ime_text_for_range, terminal_ime_utf16_for_column, terminal_ime_utf16_len,
         terminal_ime_utf16_to_byte, terminal_lines_from_handle, terminal_reanchor_offset,
         terminal_reflow_cursor, terminal_resize_cursor_row, terminal_resize_viewport,
-        terminal_scroll_from_view_top, terminal_trim_selection, terminal_view_top,
+        terminal_scroll_from_view_top, terminal_trim_selection, terminal_view_top, trim_trailing_blanks,
+        visible_cells, wide_batchable,
     };
     use gpui::px;
 
@@ -3369,10 +3527,7 @@ mod tests {
     }
 
     fn line_text(line: &Line) -> String {
-        line.cells
-            .iter()
-            .map(|cell| cell.ch)
-            .collect::<String>()
+        cells_text(&line.cells, 0, line.cells.len())
             .trim_end()
             .to_string()
     }
@@ -3485,5 +3640,185 @@ mod tests {
         );
         assert_eq!(map_reflow_pos(&result.positions, (1, 1)), (2, 0));
         assert_eq!(map_reflow_pos(&result.positions, (2, 1)), (3, 0));
+    }
+
+    // ---------------- ⑤ 宽字符占位格 ----------------
+
+    /// 按 `put_char` 的落格口径铺一行：宽字符后面紧跟一个占位空格。
+    fn grid(text: &str, cols: usize) -> Vec<Cell> {
+        let mut out: Vec<Cell> = Vec::with_capacity(cols);
+        for ch in text.chars() {
+            out.push(Cell {
+                ch,
+                ..Cell::default()
+            });
+            if is_wide(ch) {
+                out.push(Cell::spacer(Pen::default()));
+            }
+        }
+        out.resize(cols, Cell::default());
+        fix_spacers(&mut out);
+        out
+    }
+
+    fn flags(cells: &[Cell]) -> Vec<bool> {
+        cells.iter().map(|cell| cell.padding).collect()
+    }
+
+    /// 整行导出文本（去尾空白），和 `buffer_text` 每行的口径一致。
+    fn exported(cells: &[Cell]) -> String {
+        cells_text(cells, 0, cells.len()).trim_end().to_string()
+    }
+
+    #[test]
+    fn spacer_sits_only_on_the_right_half_of_a_wide_char() {
+        let cells = grid("a中b", 6);
+        assert_eq!(flags(&cells), [false, false, true, false, false, false]);
+        assert_eq!(exported(&cells), "a中b");
+    }
+
+    #[test]
+    fn cjk_row_exports_without_interleaved_spaces() {
+        // 宿主的复现串：复制中文得到「查 看 告 警」而非「查看告警」。
+        let cells = grid("查看告警", 12);
+        assert_eq!(exported(&cells), "查看告警");
+        assert_eq!(
+            visible_cells(&cells).count(),
+            8,
+            "四个汉字 + 四个行尾真空格，占位格不进导出"
+        );
+        // 行中段切片：从占位格开始、在宽字符中间结束，都不该多出空格或吞掉字符。
+        assert_eq!(cells_text(&cells, 1, 7), "看告警");
+        assert_eq!(cells_text(&cells, 1, 5), "看告");
+        assert_eq!(cells_text(&cells, 0, 1), "查");
+        assert_eq!(cells_text(&cells, 8, 12), "    ");
+        // 越界夹取，不 panic。
+        assert_eq!(cells_text(&cells, 20, 30), "");
+        assert_eq!(cells_text(&cells, 3, 99).trim_end(), "告警");
+    }
+
+    #[test]
+    fn mixed_punct_cjk_row_exports_clean() {
+        // 宿主第二条：中文与 ASCII 混排时前缀不能丢。
+        let cells = grid("[ warn ] 磁盘写满", 32);
+        assert_eq!(exported(&cells), "[ warn ] 磁盘写满");
+    }
+
+    #[test]
+    fn fix_spacers_realigns_after_a_left_shift() {
+        // DCH 把真字符推进宽字符右半格：宁可丢掉宽字符，也不能让真字符凭空消失。
+        let mut cells = vec![
+            Cell {
+                ch: '中',
+                ..Cell::default()
+            },
+            Cell {
+                ch: 'x',
+                ..Cell::default()
+            },
+        ];
+        fix_spacers(&mut cells);
+        // 左半格降级成真空格（列位不变），'x' 留在自己的列上。
+        assert_eq!(cells_text(&cells, 0, 2), " x");
+        assert_eq!(flags(&cells), [false, false]);
+        assert_eq!(cells[0].ch, ' ');
+    }
+
+    #[test]
+    fn fix_spacers_clears_a_stale_flag_when_the_wide_char_goes_away() {
+        let mut cells = grid("中", 4);
+        assert_eq!(flags(&cells), [false, true, false, false]);
+        cells[0].ch = 'a';
+        fix_spacers(&mut cells);
+        assert_eq!(flags(&cells), [false, false, false, false]);
+        assert_eq!(exported(&cells), "a");
+    }
+
+    #[test]
+    fn trailing_blank_trim_keeps_the_spacer_attached() {
+        // 裁掉行尾空白时不能把宽字符的右半格裁走，否则重排后它就成了孤儿占位符。
+        let cells = grid("中", 6);
+        assert_eq!(trim_trailing_blanks(&cells).len(), 2);
+        // "a中  " 的尾随空格照裁，宽字符连同占位格留下。
+        assert_eq!(trim_trailing_blanks(&grid("a中  ", 8)).len(), 3);
+        assert_eq!(trim_trailing_blanks(&grid("  ", 4)).len(), 0);
+    }
+
+    #[test]
+    fn wide_batching_follows_the_font_advance() {
+        assert!(wide_batchable(px(16.0), px(8.0)));
+        assert!(wide_batchable(px(16.05), px(8.0)));
+        assert!(
+            !wide_batchable(px(16.1), px(8.0)),
+            "偏差超过容差就该逐个断 run 定位"
+        );
+        assert!(!wide_batchable(px(14.0), px(8.0)));
+        assert!(wide_batchable(px(15.0), px(7.5)));
+    }
+
+    #[test]
+    fn caret_spans_a_wide_cell() {
+        let wide = Cell {
+            ch: '中',
+            ..Cell::default()
+        };
+        let spacer = Cell::spacer(Pen::default());
+        let ascii = Cell {
+            ch: 'a',
+            ..Cell::default()
+        };
+        assert_eq!(caret_grid(3, Some(&wide)), (3, 2));
+        assert_eq!(caret_grid(4, Some(&spacer)), (3, 2));
+        assert_eq!(caret_grid(3, Some(&ascii)), (3, 1));
+        assert_eq!(caret_grid(3, None), (3, 1));
+        // 落在第 0 列的孤儿占位符（重排夹取所致）不该把光标挪到行外。
+        assert_eq!(caret_grid(0, Some(&spacer)), (0, 2));
+    }
+
+    #[test]
+    fn caret_width_follows_shape_and_span() {
+        assert_eq!(
+            caret_width(super::CursorShape::Block, 2, px(8.), px(2.)),
+            px(16.)
+        );
+        assert_eq!(
+            caret_width(super::CursorShape::Underline, 1, px(8.), px(2.)),
+            px(8.)
+        );
+        assert_eq!(
+            caret_width(super::CursorShape::Bar, 2, px(8.), px(2.)),
+            px(2.),
+            "竖条粗细不随宽字符拉伸"
+        );
+    }
+
+    #[test]
+    fn selection_head_reaches_the_last_column() {
+        assert_eq!(sel_col(12, 10, false), 9);
+        assert_eq!(sel_col(12, 10, true), 10);
+        assert_eq!(sel_col(4, 10, true), 4);
+        assert_eq!(sel_col(4, 10, false), 4);
+        // 单列终端：锚点停在 0，头部可到 1（开区间正好覆盖那一格）。
+        assert_eq!(sel_col(5, 1, false), 0);
+        assert_eq!(sel_col(5, 1, true), 1);
+    }
+
+    #[test]
+    fn reflow_reseats_spacers_onto_the_new_grid() {
+        let old = vec![Line {
+            cells: grid("a中bc", 6),
+            wrapped: false,
+        }];
+        let result = reflow_lines(&old, 6, 3);
+        for line in &result.lines {
+            // 每个宽字符后面必须紧跟一个占位格，且占位格不会自己冒出来。
+            for i in 1..line.cells.len() {
+                if line.cells[i].padding {
+                    assert!(is_wide(line.cells[i - 1].ch), "孤儿占位符出现在 {:?}", i);
+                }
+            }
+        }
+        let texts: Vec<String> = result.lines.iter().map(|l| exported(&l.cells)).collect();
+        assert_eq!(texts, ["a中", "bc"]);
     }
 }
