@@ -206,7 +206,7 @@
 
 ```toml
 [dependencies]
-gpui-widgets = "0.3"   # crates.io 发布版
+gpui-widgets = "0.4"   # crates.io 发布版
 gpui = "=0.3.0"                # 官方 gpui（Zed 发布）；与第三方镜像 gpui-pre 是两条依赖树，不可混用
 gpui_platform = "=0.3.0"       # 宿主入口：gpui 0.3.0 起平台层拆到独立 crate
 ```

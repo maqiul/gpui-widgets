@@ -16,7 +16,7 @@
 # 官方 gpui（Zed 发布）；与第三方镜像 gpui-pre 是两条并行依赖树，类型互不通用，不可混用
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
-gpui-widgets = "0.3"
+gpui-widgets = "0.4"
 ```
 
 ### 本地开发模式（仅开发期）

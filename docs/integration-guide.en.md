@@ -17,7 +17,7 @@ The `widgets/` directory is an **independent crate** (`gpui-widgets`). It depend
 # gpui-pre — the types are not interchangeable, so they cannot be mixed
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
-gpui-widgets = "0.3"
+gpui-widgets = "0.4"
 ```
 
 ### Local Development Mode (Development Only)

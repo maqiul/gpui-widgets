@@ -204,7 +204,7 @@ See the complete integration documentation at [`docs/integration-guide.en.md`](d
 
 ```toml
 [dependencies]
-gpui-widgets = "0.3"   # crates.io release
+gpui-widgets = "0.4"   # crates.io release
 gpui = "=0.3.0"                # official gpui (published by Zed); a different dependency tree
                                # from the third-party mirror gpui-pre, so they cannot be mixed
 gpui_platform = "=0.3.0"       # Host entry point (gpui 0.3.0 moved the platform layer into its own crate)
