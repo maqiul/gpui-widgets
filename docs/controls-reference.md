@@ -2306,7 +2306,8 @@ use gpui_widgets::{TitleBar, transparent_titlebar_options};
 cx.open_window(
     transparent_titlebar_options("My App"),
     |_, cx| cx.new(|cx| MyView::new(cx)),
-)?;
+)
+.detach();
 // In MyView::render:
 TitleBar::new("My App")
     .id("main-titlebar")

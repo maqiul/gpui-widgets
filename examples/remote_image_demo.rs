@@ -196,6 +196,6 @@ fn main() {
             },
             |_, cx| cx.new(Demo::new),
         )
-        .unwrap();
+        .detach();
     });
 }

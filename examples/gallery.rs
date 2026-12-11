@@ -4760,11 +4760,12 @@ fn open_titlebar_demo_window(cx: &mut App) {
         cx,
     )));
     options.window_min_size = Some(size(px(420.), px(260.)));
-    if let Err(err) = cx.open_window(options, |_, cx| {
+    // 官方 gpui 0.3.0 起 open_window 返回 Task（窗口在下一轮 tick 建立），
+    // 失败已无法在调用点判定，故不再打印错误；与其余示例同口径 detach。
+    cx.open_window(options, |_, cx| {
         cx.new(|_| TitleBarDemoWindow { clicks: 0 })
-    }) {
-        eprintln!("打开自绘标题栏窗口失败: {err:?}");
-    }
+    })
+    .detach();
 }
 
 fn main() {
@@ -5294,7 +5295,7 @@ fn main() {
                 })
             },
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

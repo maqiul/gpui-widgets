@@ -236,9 +236,9 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Panel(variant)),
+            move |_, cx| cx.new(|_| Panel(variant)),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

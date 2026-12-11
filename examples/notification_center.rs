@@ -233,7 +233,7 @@ fn main() {
             },
             |_, cx| cx.new(Panel::new),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

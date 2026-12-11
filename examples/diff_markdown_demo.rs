@@ -216,7 +216,7 @@ fn main() {
             },
             |_, cx| cx.new(DiffMarkdownDemo::new),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

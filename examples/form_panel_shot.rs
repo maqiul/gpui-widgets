@@ -160,7 +160,7 @@ fn main() {
             },
             |_, cx| cx.new(|cx| Panel::new(cx)),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

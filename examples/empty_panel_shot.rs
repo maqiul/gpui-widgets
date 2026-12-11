@@ -142,9 +142,9 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Panel { part: args.part }),
+            move |_, cx| cx.new(|_| Panel { part: args.part }),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

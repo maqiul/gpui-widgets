@@ -340,9 +340,9 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| MotionDemo::new(cx, overlay, toast)),
+            move |_, cx| cx.new(|cx| MotionDemo::new(cx, overlay, toast)),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

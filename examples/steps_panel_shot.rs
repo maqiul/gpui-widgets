@@ -142,7 +142,7 @@ fn main() {
             },
             |_, cx| cx.new(|_| Panel),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

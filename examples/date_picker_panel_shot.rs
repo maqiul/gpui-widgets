@@ -188,9 +188,9 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Panel::new(args.part)),
+            move |_, cx| cx.new(|_| Panel::new(args.part)),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

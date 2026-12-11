@@ -4,15 +4,15 @@
 //! 首字母在 composition 之前漏出。现在文本只认平台投递（`replace_text_in_range`），keydown
 //! 只负责转义序列 / 控制码 / Alt 前缀 / 本地动作。
 //!
-//! 测试平台的投递口径（gpui-pre 0.3.14 `window.rs:6068-6090`）：`dispatch_keystroke` 先派发
+//! 测试平台的投递口径（官方 gpui 0.3.0 `window.rs:6563-6585`）：`dispatch_keystroke` 先派发
 //! KeyDown，随后若该 keystroke 带 `key_char` 且窗口注册了 input handler，就再走一次
-//! `dispatch_input` —— 与真机一致的双投递。`with_simulated_ime`（`keystroke.rs:268-286`）
+//! `dispatch_input` —— 与真机一致的双投递。`with_simulated_ime`（`platform/keystroke.rs:268`）
 //! 会给无修饰键的 space / tab / enter 补上 key_char，因此控制串丢掉的分支同样被覆盖。
 //!
-//! 真机侧依据：Windows `events.rs:470-477` 无条件投递、`:1437-1442` 滤控制字符；
-//! X11 `x11/window.rs:1230-1242` 按 `key_char` 投递、`platform.rs:1571-1573` 把控制字符排除在
-//! key_char 之外（空格 0x20 不在排除之列）；Wayland `wayland/window.rs:1612-1632`；
-//! macOS `window.rs:3728-3748` `insertText:`。
+//! 真机侧依据（官方 gpui 0.3.0）：Windows `gpui_platform_windows/src/events.rs:1688-1698` 用
+//! `is_control()` 把控制字符挡在 `key_char` 之外（空格 0x20 不在排除之列），文本投递统一经
+//! `key_char` 走核心层。X11 / Wayland / macOS 的旧行号是 gpui-pre 0.3.14 时代的观测值——
+//! 平台层已拆到 `gpui_platform_{linux,macos}`，本机没有那两个 crate 的源码，行号待复核。
 
 use gpui::{
     AppContext, Entity, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Modifiers,

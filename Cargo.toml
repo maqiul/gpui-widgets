@@ -6,19 +6,20 @@ description = "General-purpose widgets built on GPUI (Zed's GPU-accelerated UI f
 license = "Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/maqiul/gpui-widgets"
-homepage = "https://github.com/maqiul/gpui-widgets"
 documentation = "https://docs.rs/gpui-widgets"
 keywords = ["gpui", "gui", "widgets", "ui", "desktop"]
 categories = ["gui"]
-rust-version = "1.89"
+# 下限由官方 gpui 0.3.0 决定：gpui-macros 用了 str::trim_prefix，
+# 该 API 在 Rust 1.100.0（2026-11-12）才稳定；1.97 及更早会在依赖里报 E0658。
+rust-version = "1.100"
 # 发布白名单：只带源码/测试/示例/文档/测试基准文本。
 # .ref（82M 参照源）、harness 截图与脚本、.agents、构建日志一律不进包。
 # 注意：antd_baseline 下有指向仓库外的 node_modules JUNCTION，只收 *.txt；
 # 实际打包走 packaging/package-crate.sh 的干净 staging 目录（cargo 会强收
 # 任意位置的 LICENSE/README 文件，直接在本目录打包会泄漏 .ref 里的第三方文件）。
-# Cargo.lock 随包仅为 cargo install --locked 用户提供可复现组合；
-# 注意 docs.rs 会忽略包内 lock、用最新版本重新解析依赖，故 docs.rs 的修复
-# 不靠 lock，而靠下方 [target.'cfg(unix)'.dependencies] 的 libc 精确钉版。
+# Cargo.lock 随包仅为 cargo install --locked 用户提供可复现组合。
+# docs.rs 会忽略包内 lock、按最新版本重新解析，因此 docs.rs 的构建质量
+# 只能靠上面的版本约束保证；官方 gpui 0.3.0 的依赖图里已无 xattr/libc 钉版需求。
 include = [
     "src/**",
     "tests/**",
@@ -36,30 +37,23 @@ name = "gpui_widgets"
 path = "src/lib.rs"
 
 [dependencies]
-# GPUI 取自 gpui-pre（Zed GPUI 快照的第三方 crates.io 重发），固定 0.3.14。
-# 与官方 gpui 0.2.2 不能混用；下游宿主需同样切换到 gpui-pre。
-gpui = { package = "gpui-pre", version = "=0.3.14" }
+# GPUI 用官方 gpui 0.3.0（Zed 2026-12-09 发布，含 AccessKit a11y 与平台层拆分）。
+# 官方与 gpui-pre 是两条并行依赖树，类型互不通用，不能混用；下游宿主需同样切到官方 gpui。
+gpui = "=0.3.0"
 unicode-segmentation = "1.12"
 # 视频帧缓冲（RgbaImage/Frame），与 gpui 内部使用同一版本
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tga", "tiff", "webp"] }
 # 解码线程 -> UI 线程的异步帧通道
 flume = "0.11"
 futures = "0.3"
-usvg = { version = "0.46", default-features = false }
+# usvg 必须与官方 gpui 0.3.0 的同版本（gpui 的 ImageCacheError 只对
+# 自己依赖树里的 usvg::Error 实现 From，版本不同就是两个类型）。
+usvg = { version = "=0.49.0", default-features = false }
 
 [dev-dependencies]
-# 示例的宿主入口：gpui-pre 已把平台层拆到 gpui_platform。
+# 示例的宿主入口：官方 gpui 0.3.0 把平台层拆到独立的 gpui_platform。
 # test-support 供 tests/terminal_input_matrix.rs 起 TestAppContext 窗口（③ 输入双发回归）。
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "wayland", "x11", "test-support"] }
-
-[target.'cfg(unix)'.dependencies]
-# 传递依赖钉版（docs.rs 修复的关键）：gpui→gpui_http_client→zed-async-tar→xattr 0.2.3
-# 引用 libc::ENOATTR，而 libc 0.2.191 物理移除该 linux 别名 ⇒ E0425 编译失败。
-# docs.rs 忽略包内 Cargo.lock、按最新版本全新解析，会选到坏 libc；在此以精确版本
-# 直接依赖 libc，cargo 会把全图 semver 兼容的 libc 统一到 0.2.189（仍含 ENOATTR 别名），
-# 与 lock 无关。仅 unix 生效（xattr 只在 unix 编译），Windows 已验证构建零影响。
-# 上游 xattr/zed-async-tar 改用 ENODATA 后可移除此钉版。
-libc = "=0.2.189"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11", "test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 # VideoPlayer 使用 Windows Media Foundation 解码视频

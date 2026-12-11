@@ -144,7 +144,7 @@ fn main() {
                 })
             },
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

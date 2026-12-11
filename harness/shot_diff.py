@@ -367,8 +367,9 @@ def delta_e(a, b):
 def probe_match(a, b):
     """两侧同一条带的显眼色是否一致。
 
-    1px 描边在高 DPI 下天然带抗锯齿；gpui-pre 在 Windows 上默认 ClearType
-    子像素渲染后，边缘色相的抖动可达每通道 7，逐通道容差会把"同色"误判成错配。
+    1px 描边在高 DPI 下天然带抗锯齿；官方 gpui 0.3.0 在 Windows 上默认
+    `TextRenderingMode::PlatformDefault`（DWrite 开启 ClearType 即子像素渲染），
+    边缘色相的抖动可达每通道 7，逐通道容差会把"同色"误判成错配。
     改用 CIE76 ΔE：实测真实状态错配 ΔE≥16.9（hover 色/错误红 vs 灰），
     抗锯齿抖动 ΔE≤2.4，5 的阈值只滤掉视觉同色。
     """

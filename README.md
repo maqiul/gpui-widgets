@@ -4,7 +4,7 @@
 
 基于 [GPUI](https://gpui.rs)（Zed 的 GPU 加速 UI 框架）的通用控件库，Rust 编写，包含 **109 个已文档化控件 / 112 个条目，另有 8 个公开高级/宿主模块**（含参照 Ant Design 组件总览补齐的导航 / 展示 / 录入 / 反馈类，及后续属性对齐、数据可视化、AI 对话与性能监视扩充），可直接被其他项目依赖使用。
 
-依赖 crates.io 公开发布的 `gpui-pre = "=0.3.14"`（Zed GPUI 快照的第三方重发，crate 内库名仍为 `gpui`），**无需本地 zed 源码**。
+依赖 crates.io 官方发布的 `gpui = "=0.3.0"`（Zed 2026-12-09 发布的正式版，含 AccessKit a11y；平台层已拆到独立的 `gpui_platform`），**无需本地 zed 源码**。
 
 > **命名澄清**：本 crate 是 crates.io 上独立发布的通用控件库，与 Zed 源码仓库内的
 > `crates/gpui_widgets`（Zed 编辑器内部工作区组件）**不是同一个东西**：仅名字相近，
@@ -207,10 +207,8 @@
 ```toml
 [dependencies]
 gpui-widgets = "0.3"   # crates.io 发布版
-# gpui-pre 的库名仍是 gpui；与官方 gpui 0.2.2 不能混用，下游需整体切换
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-# 宿主入口（gpui 0.3.14 起平台层拆到独立 crate）
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
+gpui = "=0.3.0"                # 官方 gpui（Zed 发布）；与第三方镜像 gpui-pre 是两条依赖树，不可混用
+gpui_platform = "=0.3.0"       # 宿主入口：gpui 0.3.0 起平台层拆到独立 crate
 ```
 
 本地联合开发改用 path 依赖的写法见 [`docs/integration-guide.md`](docs/integration-guide.md)
@@ -261,11 +259,15 @@ fn main() {
                 })
             },
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }
 ```
+
+> 官方 gpui 0.3.0 起 `cx.open_window(...)` 返回 `Task<anyhow::Result<WindowHandle<V>>>`
+> （窗口在下一轮 tick 建立），故以 `.detach()` 收尾；要句柄或处理失败就 `await` 这个 Task。
+> 详见[集成指南](docs/integration-guide.md)。
 
 完整可运行示例见 [`examples/minimal.rs`](examples/minimal.rs)，全部控件展示见 [`examples/gallery.rs`](examples/gallery.rs)（左侧 9 类分类导航：通用 / 布局 / 导航 / 数据录入 / 数据展示 / 反馈 / AI 对话 / 辅助与主题 / 综合演示，点击切换右侧仅渲染该类）：
 
@@ -390,16 +392,20 @@ cargo run --example gen_assets   # 重新生成演示视频 examples/assets/samp
   本地验收门为 `bash harness/check.sh`（状态矩阵 + 截图基线 + 全量测试）。
 - `VideoPlayer` 依赖 Windows Media Foundation，仅 Windows 编译（`#[cfg(windows)]`）；
   其他平台自动排除该控件，库其余部分不受影响。演示视频为 MJPEG AVI（`gen_assets` 生成，无需 ffmpeg）。
-- **钉住 `gpui-pre 0.3.14`**（crates.io 公开版，Zed GPUI 快照重发；与官方 `gpui 0.2.2` 不能混用）。
+- **钉住官方 `gpui 0.3.0`**（crates.io 正式版，Zed 2026-12-09 发布；与第三方快照镜像 `gpui-pre`
+  是两条并行依赖树，类型互不通用，不可混用）。
   GPUI 处于 pre-1.0、破坏性变更频繁：
   **升级 gpui 必须同步验证本库兼容性**（全量 `harness/check.sh` + 截图基线逐组比对），
-  不得只改版本号。每个发布版本对应同名 git tag（`v0.1.x`）便于回溯。
-- **docs.rs 兼容**：上游传递依赖 `xattr 0.2.3`（gpui→gpui_http_client→zed-async-tar）引用
-  `libc::ENOATTR`，而 libc ≥0.2.191 移除了该 linux 别名 ⇒ 文档构建 E0425。docs.rs 会忽略包内
-  `Cargo.lock`、按最新版本全新解析，故本库在 `[target.'cfg(unix)'.dependencies]` 以
-  `libc = "=0.2.189"` 精确钉版（cargo 全图 semver 统一到仍含别名的版本），仅 unix 生效、
-  Windows 构建零影响。发布包仍随包携带 `Cargo.lock`，供 `cargo install --locked` 用户复现组合。
-- Rust edition 2024，建议 Rust 1.89+。
+  不得只改版本号。每次发布都有一条 `release: gpui-widgets <版本>` 提交，配合 crates.io 的
+  发布记录回溯（仓库不设 git tag）。
+- **docs.rs 兼容**：docs.rs 会忽略包内 `Cargo.lock`、按最新版本全新解析，故构建质量只靠
+  `Cargo.toml` 的约束。旧依赖链 `gpui-pre→gpui_http_client→zed-async-tar→xattr 0.2.3` 引用
+  `libc::ENOATTR`，而 libc ≥0.2.191 移除了该 linux 别名 ⇒ 文档构建 E0425，当时靠 unix 下
+  `libc = "=0.2.189"` 精确钉版绕过。切到官方 `gpui 0.3.0` 后依赖图里已无 `xattr`
+  （全新解析只把 libc 带到 0.2.191，图内无 ENOATTR 引用者），该钉版已随之移除。
+  发布包仍随包携带 `Cargo.lock`，供 `cargo install --locked` 用户复现组合。
+- Rust edition 2024，**需要 Rust 1.100+**：官方 gpui 0.3.0 的 `gpui-macros` 用到 1.100.0
+  （2026-11-12）才稳定的 `str::trim_prefix`，更老的工具链会在依赖里报 `E0658`。
 
 ## 许可
 

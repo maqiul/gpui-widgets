@@ -7,16 +7,16 @@
 
 ## 1. Add Dependencies
 
-The `widgets/` directory is an **independent crate** (`gpui-widgets`). It depends on the publicly released `gpui-pre = "=0.3.14"` from crates.io (a third-party repackaging of the Zed GPUI snapshot; the library name is still `gpui`) and **does not require the zed source code**.
+The `widgets/` directory is an **independent crate** (`gpui-widgets`). It depends on the official `gpui = "=0.3.0"` release from crates.io (published by Zed on 2026-12-09, with AccessKit a11y; the platform layer has been split into a separate `gpui_platform` crate) and **does not require the zed source code**.
 
 ### Option A: crates.io Release (Recommended for Integration)
 
 ```toml
 [dependencies]
-# gpui-pre's library name is still gpui; it cannot be mixed with the official gpui 0.2.2,
-# so downstream projects must switch over entirely
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
+# Official gpui (published by Zed); a parallel dependency tree from the third-party mirror
+# gpui-pre — the types are not interchangeable, so they cannot be mixed
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
 gpui-widgets = "0.3"
 ```
 
@@ -35,8 +35,8 @@ Alternatively, copy the entire `widgets/` directory into your project (for examp
 
 ### Version and Compilation Recommendations
 
-- Rust **1.89+**, edition 2024 (both this library and its examples use 2024).
-- `gpui-pre` is pinned to **0.3.14** (pre-1.0; upgrades require compatibility to be verified again); it cannot be mixed with the official `gpui 0.2.2`.
+- Rust **1.100+**, edition 2024 (both this library and its examples use 2024; `gpui-macros` from the official gpui uses `str::trim_prefix`, only stable since 1.100.0, so older toolchains fail inside the dependency with `E0658`).
+- Official `gpui` is pinned to **0.3.0** (pre-1.0; upgrades require compatibility to be verified again); it cannot be mixed with the third-party mirror `gpui-pre`.
 - Verified platform: Windows (DirectWrite + DirectX). macOS / Linux are supported by GPUI itself but have not been verified in this environment.
 - `VideoPlayer` compiles only on Windows (`#[cfg(windows)]`). It is automatically excluded on other platforms without affecting the remaining widgets.
 - Optimization is recommended for the dev profile; otherwise, GPUI debug builds may run slowly (the same configuration used by consumer-demo):
@@ -68,13 +68,17 @@ fn main() {
             },
             |_, cx| cx.new(|cx| MyApp { /* … */ }),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }
 ```
 
 A typical symptom of forgetting `bind_keys`: text can be entered, but Ctrl+C/V, Select All, and arrow-key cursor movement all stop working.
+
+> **The window-creation entry point changed in the official gpui 0.3.0**: `App::open_window` no longer returns a `Result`; it returns `Task<anyhow::Result<WindowHandle<V>>>` synchronously (`app.rs:1768`), and the window is only created on the next tick.
+> The examples therefore end with `.detach();` — to use the handle or handle the failure, `await` that Task (`Task` implements `Future`).
+> The second argument `build_root_view` requires `+ 'static`, so a closure that captures locals must be `move`.
 
 ## 3. Usage Patterns for the Two Types of Widgets
 
@@ -611,7 +615,7 @@ fn main() {
                 })
             },
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }

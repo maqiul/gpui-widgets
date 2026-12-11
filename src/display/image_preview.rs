@@ -677,8 +677,9 @@ impl Render for ImagePreviewState {
             _ => None,
         };
         // 视口尺寸在 canvas 预绘制阶段实测；等比缩放与平移由纯函数计算，
-        // 不依赖容器的百分比布局——gpui-pre 0.3.14 下百分比布局会把
-        // RenderImage 拉伸，且滚动容器内 zoom>1 时整块内容不绘制。
+        // 不依赖容器的百分比布局——gpui-pre 0.3.14 实测百分比布局会把
+        // RenderImage 拉伸，且滚动容器内 zoom>1 时整块内容不绘制；官方 gpui 0.3.0
+        // （taffy 0.16）未复核该行为，规避方式按原样保留。
         let (viewport_w, viewport_h) = self.view.get();
         let stage = match intrinsic {
             Some((image_w, image_h)) if viewport_w > 0. && viewport_h > 0. => {

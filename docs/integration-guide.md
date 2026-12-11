@@ -7,15 +7,15 @@
 
 ## 1. 引入依赖
 
-`widgets/` 目录是一个**独立 crate**（`gpui-widgets`），依赖 crates.io 公开发布的 `gpui-pre = "=0.3.14"`（Zed GPUI 快照的第三方重发，库名仍为 `gpui`），**不需要 zed 源码**。
+`widgets/` 目录是一个**独立 crate**（`gpui-widgets`），依赖 crates.io 官方发布的 `gpui = "=0.3.0"`（Zed 2026-12-09 发布的正式版，含 AccessKit a11y；平台层已拆到独立的 `gpui_platform`），**不需要 zed 源码**。
 
 ### 方式 A：crates.io 发布版（集成推荐）
 
 ```toml
 [dependencies]
-# gpui-pre 的库名仍是 gpui；与官方 gpui 0.2.2 不能混用，下游需整体切换
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
+# 官方 gpui（Zed 发布）；与第三方镜像 gpui-pre 是两条并行依赖树，类型互不通用，不可混用
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
 gpui-widgets = "0.3"
 ```
 
@@ -34,8 +34,8 @@ gpui-widgets = { path = "../widgets" }
 
 ### 版本与编译建议
 
-- Rust **1.89+**，edition 2024（本库与示例均用 2024）。
-- `gpui-pre` 钉住 **0.3.14**（pre-1.0，升级需同步验证兼容性）；与官方 `gpui 0.2.2` 不能混用。
+- Rust **1.100+**，edition 2024（本库与示例均用 2024；官方 gpui 的 `gpui-macros` 用到 1.100.0 才稳定的 `str::trim_prefix`，更老工具链会在依赖里报 `E0658`）。
+- 官方 `gpui` 钉住 **0.3.0**（pre-1.0，升级需同步验证兼容性）；与第三方镜像 `gpui-pre` 不能混用。
 - 已验证平台：Windows（DirectWrite + DirectX）。macOS / Linux 由 GPUI 自身支持，未在本环境验证。
 - `VideoPlayer` 仅 Windows 编译（`#[cfg(windows)]`），其他平台自动排除，不影响其余控件。
 - dev  profile 建议加优化，否则 GPUI  debug 构建运行卡顿（consumer-demo 同款配置）：
@@ -67,13 +67,18 @@ fn main() {
             },
             |_, cx| cx.new(|cx| MyApp { /* … */ }),
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }
 ```
 
 忘记 `bind_keys` 的典型症状：输入框能打字但 Ctrl+C/V、全选、方向键移动光标全部无效。
+
+> **官方 gpui 0.3.0 的建窗口入口变了**：`App::open_window` 不再返回 `Result`，而是同步返回
+> `Task<anyhow::Result<WindowHandle<V>>>`（`app.rs:1768`），窗口在下一轮 tick 才真正建立。
+> 因此示例统一 `.detach()` 收尾；要拿句柄或处理失败就 `await` 这个 Task（`Task` 实现了
+> `Future`）。第二个参数 `build_root_view` 要求 `+ 'static`，闭包捕获局部变量时必须写 `move`。
 
 ## 3. 两类控件的使用范式
 
@@ -611,7 +616,7 @@ fn main() {
                 })
             },
         )
-        .unwrap();
+        .detach();
         cx.activate(true);
     });
 }
